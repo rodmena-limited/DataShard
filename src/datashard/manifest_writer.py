@@ -8,7 +8,7 @@ self-describing for our own decoder and for foreign readers alike.
 
 import json
 from io import BytesIO
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import fastavro
 
@@ -20,7 +20,7 @@ from .data_structures import (
     Schema,
 )
 from .iceberg_avro import MANIFEST_LIST_SCHEMA, manifest_entry_schema
-from .iceberg_bounds import encode_bound
+from .iceberg_bounds import encode_bound, shortened_lower_bound, shortened_upper_bound
 from .metadata_serde import _partition_spec_to_iceberg, schema_to_iceberg
 from .table_paths import join_uri
 
@@ -48,7 +48,9 @@ def _int_map(values: Optional[Dict[int, Any]]) -> Optional[List[Dict[str, int]]]
     return out or None
 
 
-def _bounds_map(values: Optional[Dict[int, Any]], types: Dict[int, Any]) -> Optional[List[Dict[str, Any]]]:
+def _bounds_map(
+    values: Optional[Dict[int, Any]], types: Dict[int, Any], shortened: Callable[[Any, Any], Any]
+) -> Optional[List[Dict[str, Any]]]:
     """Binary bounds for the columns whose encoding is exact; others are omitted
     (a wrong bound makes foreign readers return wrong rows, spike #83)."""
     if not values:
@@ -59,7 +61,8 @@ def _bounds_map(values: Optional[Dict[int, Any]], types: Dict[int, Any]) -> Opti
             field_id = int(k)
         except (TypeError, ValueError):
             continue
-        encoded = encode_bound(v, types.get(field_id))
+        iceberg_type = types.get(field_id)
+        encoded = encode_bound(shortened(v, iceberg_type), iceberg_type)
         if encoded is not None:
             out.append({"key": field_id, "value": encoded})
     return out or None
@@ -83,8 +86,8 @@ def _data_file_record(
         "value_counts": _int_map(df.value_counts),
         "null_value_counts": _int_map(df.null_value_counts),
         "nan_value_counts": None,
-        "lower_bounds": _bounds_map(df.lower_bounds, types),
-        "upper_bounds": _bounds_map(df.upper_bounds, types),
+        "lower_bounds": _bounds_map(df.lower_bounds, types, shortened_lower_bound),
+        "upper_bounds": _bounds_map(df.upper_bounds, types, shortened_upper_bound),
         "key_metadata": None,
         "split_offsets": list(df.split_offsets) if df.split_offsets else None,
         "equality_ids": None,
