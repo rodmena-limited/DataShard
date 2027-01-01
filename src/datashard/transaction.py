@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from .attempt_files import AttemptFiles
+from .caller_files import _CallerFilesMixin
 from .commit_outcome import COMMITTED, IN_DOUBT, PREPARING, CommitOutcome
 from .data_structures import (
     DataFile,
@@ -51,7 +52,7 @@ class _Plan:
     replace: bool = False
 
 
-class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
+class Transaction(_InflightMixin, _CallerFilesMixin, _AppendMixin, _CommitOpsMixin):
     """Represents a database transaction with ACID properties"""
 
     def __init__(
@@ -93,6 +94,9 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
         # Metadata read while resolving the schema doubles as the first commit
         # attempt's OCC base; a stale base just retries with a fresh read (#67).
         self._base_metadata_cache: Optional[TableMetadata] = None
+        # Files given to append_files(), and the manifests known not to name them (#118)
+        self._caller_paths: Set[str] = set()
+        self._manifests_without_caller_paths: Set[str] = set()
         # Schema a schema-less table adopts with this transaction's first append
         self._adopted_schema: Optional[Schema] = None
         # What became of the current commit attempt (#107)
@@ -131,6 +135,8 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
             self._attempt_files = []
             self._outcome = CommitOutcome()
             self._ending = {}
+            self._caller_paths = set()
+            self._manifests_without_caller_paths = set()
             self._schema_cache = None
             self._schema_cache_set = False
             self._base_metadata_cache = None

@@ -42,6 +42,8 @@ class _CommitOpsMixin:
 
         def _register_inflight_many(self, file_paths: Iterable[str]) -> None: ...
 
+        def _refuse_files_of_the_table(self, manifests: List[ManifestFile], base_metadata: TableMetadata) -> None: ...
+
     def _commit_file_ops(
         self,
         base_metadata: TableMetadata,
@@ -133,6 +135,7 @@ class _CommitOpsMixin:
                 )
         else:
             final_manifests = list(existing_manifests)
+        self._refuse_files_of_the_table(final_manifests, base_metadata)
 
         # 2b. Manifest compaction (#68). When the active set reaches the threshold
         # - or on an explicit compact_manifests() - the small manifests are
