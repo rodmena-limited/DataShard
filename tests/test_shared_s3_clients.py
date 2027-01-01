@@ -12,6 +12,7 @@ pytest.importorskip("botocore")
 
 from datashard import s3_client  # noqa: E402
 from datashard.s3_backend import S3StorageBackend  # noqa: E402
+from datashard.storage_backend import create_storage_backend  # noqa: E402
 
 SCHEMA = Schema(schema_id=1, fields=[{"id": 1, "name": "id", "type": "long", "required": True}])
 
@@ -41,6 +42,23 @@ def test_other_settings_get_another_client(changed):
     first, other = _backend(), _backend(**changed)
     assert _backend().s3 is first.s3
     assert other.s3 is not first.s3
+
+
+def test_a_table_uses_the_credentials_that_the_environment_holds_when_it_is_opened(monkeypatch):
+    settings = {
+        "STORAGE_TYPE": "s3", "S3_BUCKET": "bucket", "S3_ENDPOINT": "https://s3.invalid",
+        "S3_ACCESS_KEY": "old", "S3_SECRET_KEY": "secret", "S3_USE_CONDITIONAL_WRITES": "true",
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(f"DATASHARD_{name}", value)
+
+    def key_of(backend):
+        return backend.s3._request_signer._credentials.access_key
+
+    before = create_storage_backend("t")
+    monkeypatch.setenv("DATASHARD_S3_ACCESS_KEY", "new")
+    after = create_storage_backend("t")
+    assert (key_of(before), key_of(after)) == ("old", "new")
 
 
 def test_credentials_of_the_default_chain_are_not_shared(monkeypatch):
