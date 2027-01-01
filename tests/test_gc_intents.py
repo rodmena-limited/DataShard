@@ -153,7 +153,7 @@ def test_a_full_disk_has_room_for_a_shorter_announcement(base, monkeypatch):
 
     monkeypatch.setattr(table.storage, "write_control_file", nearly_full)
     assert table.garbage_collect()["data_files"] == 151
-    assert sum(sizes) == 151 and max(sizes) == 10
+    assert sum(sizes) == 151 and sizes[0] == 10
     assert _intents(root) == []
     assert _rows(root) == [1]
 
