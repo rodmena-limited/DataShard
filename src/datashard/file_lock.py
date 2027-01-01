@@ -34,6 +34,10 @@ except ImportError:
     MSVCRT_AVAILABLE = False
 
 
+# Waiting does not help after these errors.
+_CANNOT_BE_OPENED = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+
+
 def _open_lock_file(path: str, flags: int) -> io.FileIO:
     return io.FileIO(path, "r+b", opener=lambda name, _flags: os.open(name, flags, 0o666))
 
@@ -99,6 +103,7 @@ class FileLock:
 
         Raises:
             LockTimeoutError: If the timeout expires while waiting for the lock.
+            PermissionError: This process may not write the lock file.
         """
         # Ensure lock file directory exists
         lock_dir = os.path.dirname(self.lock_file)
@@ -131,7 +136,11 @@ class FileLock:
         if FCNTL_AVAILABLE or MSVCRT_AVAILABLE:
             try:
                 file = _open_lock_file(self.lock_file, os.O_CREAT | os.O_RDWR)
-            except (IOError, OSError):
+            except OSError as e:
+                if FCNTL_AVAILABLE and e.errno in _CANNOT_BE_OPENED:
+                    raise PermissionError(
+                        e.errno, f"Cannot open the lock file for writing ({e.strerror})", self.lock_file
+                    ) from e
                 return False
 
             try:

@@ -106,7 +106,7 @@ class _InflightMixin:
         started = Stopwatch.start(storage.known_clock_ms)
         markers = [f"{INFLIGHT_PATH}/{name}{MARKER_SUFFIX}" for name, _path in named]
         self._inflight_markers.extend(markers)
-        storage.write_files([
+        storage.write_markers([
             (marker, json.dumps({"file_path": path}).encode("utf-8"))
             for marker, (_name, path) in zip(markers, named, strict=True)
         ])

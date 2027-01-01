@@ -9,7 +9,7 @@ files stay reachable from older snapshots until those expire, and garbage_collec
 delete them from then on.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .data_structures import DataFile
 from .logging_config import get_logger
@@ -22,6 +22,8 @@ logger = get_logger(__name__)
 
 DEFAULT_TARGET_FILE_SIZE = 128 * 1024 * 1024  # 128 MiB, Iceberg's own default
 DEFAULT_MIN_INPUT_FILES = 5
+# A rewrite holds at most about this much decoded data, and one more file (#126).
+MAX_DECODED_BYTES = 1 << 30
 
 
 class _CompactionMixin:
@@ -74,7 +76,9 @@ class _CompactionMixin:
 
         Returns:
             ``{"rewritten_files", "added_files", "partitions", "rows", "bytes_before",
-            "bytes_after", "committed"}``. `bytes_after` is 0 on a dry run.
+            "bytes_after", "committed"}``. `bytes_after` is 0 on a dry run. A dry run does
+            not decode files, so it can report files that are left alone because two of
+            them need more than 1 GiB of memory.
         """
         metadata = self.metadata_manager.refresh()
         schema = self._get_current_schema(metadata)
@@ -83,13 +87,8 @@ class _CompactionMixin:
         groups = self._plan_rewrite(
             self._get_all_data_files(metadata), target_file_size_bytes, partition, min_input_files
         )
-        report = _empty_report()
-        report["partitions"] = len({_key(g[0].partition_values or {}) for g in groups})
-        report["rewritten_files"] = sum(len(g) for g in groups)
-        report["rows"] = sum(df.record_count for g in groups for df in g)
-        report["bytes_before"] = sum(df.file_size_in_bytes for g in groups for df in g)
         if not groups or dry_run:
-            return report
+            return _report_of(groups)
 
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -97,21 +96,20 @@ class _CompactionMixin:
         mode = self._resolve_verify_mode(None)
         dfm = self.file_manager.data_file_manager
         added: List[Tuple[str, DataFile]] = []
-        removed: List[str] = []
+        merged_groups: List[List[DataFile]] = []
+
+        def read(df: DataFile) -> Any:
+            # Decode per FILE, as a scan does: a table written before 0.11.2 stores its
+            # uuid column as a string and one written after stores 16 bytes, and
+            # concatenating those two directly would cast the strings to 36-byte
+            # binary. Decoding first also makes a rewrite the way to convert an old
+            # file to the Iceberg encoding (#92).
+            return decode_uuid_columns(self._read_datafile_table(df, None, None, mode, pa, pq), schema)
+
         with self.new_transaction() as tx:
-            for group in groups:
-                # Decode per FILE, as a scan does: a table written before 0.11.2 stores its
-                # uuid column as a string and one written after stores 16 bytes, and
-                # concatenating those two directly would cast the strings to 36-byte
-                # binary. Decoding first also makes a rewrite the way to convert an old
-                # file to the Iceberg encoding (#92).
-                tables = [
-                    decode_uuid_columns(
-                        self._read_datafile_table(df, None, None, mode, pa, pq), schema
-                    )
-                    for df in group
-                ]
+            for group, tables in _read_within_memory(groups, read):
                 merged = self._concat_aligned(tables, pa)
+                tables.clear()
                 values = dict(group[0].partition_values or {})
                 # Defence in depth: an output file carries ONE partition value, so a group
                 # that somehow spanned two would relabel rows. Fail rather than write it.
@@ -126,11 +124,16 @@ class _CompactionMixin:
                 data_file = dfm.write_arrow_file(
                     file_path=path, table=merged, iceberg_schema=schema, partition_values=values
                 )
+                del merged
                 added.append((path, data_file))
-                removed.extend(df.file_path for df in group)
+                merged_groups.append(group)
+            report = _report_of(merged_groups)
+            if not added:
+                tx.rollback()
+                return report
             for path, data_file in added:
                 tx._queue_written_file(path, data_file)
-            tx.delete_files(removed)
+            tx.delete_files([df.file_path for group in merged_groups for df in group])
             tx.mark_replace()
             try:
                 report["committed"] = bool(tx.commit())
@@ -196,6 +199,41 @@ def _key(values: Dict[str, Any]) -> Tuple[Any, ...]:
     values - rows silently relabelled. The type name keeps them apart.
     """
     return tuple(sorted((k, type(v).__name__, str(v)) for k, v in (values or {}).items()))
+
+
+def _read_within_memory(
+    groups: List[List[DataFile]], read: Callable[[DataFile], Any]
+) -> Iterator[Tuple[List[DataFile], List[Any]]]:
+    """(files, their decoded tables) for two or more files of one group at a time.
+
+    The tables of a pair stay below MAX_DECODED_BYTES together, unless the limit is smaller
+    than one file. A file that fits with no other one is left as it is.
+    """
+    for group in groups:
+        files: List[DataFile] = []
+        tables: List[Any] = []
+        size = 0
+        for df in group:
+            table = read(df)
+            if files and size + table.nbytes > MAX_DECODED_BYTES:
+                if len(files) > 1:
+                    yield files, tables
+                files, tables, size = [], [], 0
+            files.append(df)
+            tables.append(table)
+            size += table.nbytes
+        if len(files) > 1:
+            yield files, tables
+
+
+def _report_of(groups: List[List[DataFile]]) -> Dict[str, Any]:
+    return {
+        **_empty_report(),
+        "partitions": len({_key(g[0].partition_values or {}) for g in groups}),
+        "rewritten_files": sum(len(g) for g in groups),
+        "rows": sum(df.record_count for g in groups for df in g),
+        "bytes_before": sum(df.file_size_in_bytes for g in groups for df in g),
+    }
 
 
 def _empty_report() -> Dict[str, Any]:

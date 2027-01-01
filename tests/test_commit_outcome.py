@@ -92,7 +92,7 @@ def test_a_second_interrupt_while_the_first_is_handled_keeps_the_rows(table, mon
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(28, "No space left on device")])
 @pytest.mark.parametrize("method, matches", [
-    ("write_files", lambda items: any("snap-" in path for path, _content in items)),
+    ("write_markers", lambda items: any("snap-" in path for path, _content in items)),
     ("write_file", lambda p: "-m0.avro" in p),
     ("write_file", lambda p: "snap-" in p),
     ("create_exclusive", lambda p: True),

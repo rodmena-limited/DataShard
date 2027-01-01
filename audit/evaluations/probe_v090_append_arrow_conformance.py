@@ -40,14 +40,15 @@ rows = t.to_arrow().to_pylist()
 H.report("reorder-widen-nullfill-accepted", ok and rows == [{"id": 7, "sym": "B", "px": None}], f"rows={rows}")
 
 # marker write failure -> no data file
-real = t.storage.write_files
+method = "write_markers" if hasattr(t.storage, "write_markers") else "write_files"
+real = getattr(t.storage, method)
 
 
 def failing(items):
     raise OSError("simulated marker write failure")
 
 
-t.storage.write_files = failing
+setattr(t.storage, method, failing)
 before = set(glob.glob(os.path.join(path, "data", "*.parquet")))
 try:
     t.append_arrow(pa.table({"id": [8], "sym": ["C"]}))
@@ -55,7 +56,7 @@ try:
 except OSError:
     outcome = "append raised OSError"
 finally:
-    t.storage.write_files = real
+    setattr(t.storage, method, real)
 after = set(glob.glob(os.path.join(path, "data", "*.parquet")))
 H.report("marker-write-failure-writes-no-data-file", outcome == "append raised OSError" and after == before and t.row_count() == 1,
          f"{outcome}; new data files={sorted(os.path.basename(f) for f in after - before) or 'none'}; rows={t.row_count()}")

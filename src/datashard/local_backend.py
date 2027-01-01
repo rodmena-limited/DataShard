@@ -154,18 +154,23 @@ class LocalStorageBackend(StorageBackend):
     def write_control_file(self, path: str, content: bytes) -> None:
         self._write(path, content, reserve=False)
 
-    def _write(self, path: str, content: bytes, reserve: bool) -> None:
+    def write_markers(self, items: List[Tuple[str, bytes]]) -> None:
+        for path, content in items:
+            self._write(path, content, reserve=True, sync=False)
+
+    def _write(self, path: str, content: bytes, reserve: bool, sync: bool = True) -> None:
         full_path = self._resolve_path(path)
-        temp_path = self._write_temporary(full_path, content, reserve)
+        temp_path = self._write_temporary(full_path, content, reserve, sync)
         try:
             os.replace(temp_path, full_path)
         except BaseException:
             _remove_quietly(temp_path)
             raise
-        fsync_directory(os.path.dirname(full_path))
+        if sync:
+            fsync_directory(os.path.dirname(full_path))
 
-    def _write_temporary(self, full_path: str, content: bytes, reserve: bool = True) -> str:
-        """Write `content` to a synced temporary file beside `full_path` and return its path."""
+    def _write_temporary(self, full_path: str, content: bytes, reserve: bool = True, sync: bool = True) -> str:
+        """Write `content` to a temporary file beside `full_path` and return its path."""
         dir_path = os.path.dirname(full_path)
         make_directories(dir_path)
         if reserve:
@@ -173,7 +178,7 @@ class LocalStorageBackend(StorageBackend):
         fd, temp_path = tempfile.mkstemp(dir=dir_path, prefix=TEMP_PREFIX, suffix=f".{os.path.basename(full_path)}")
         complete = False
         try:
-            self._write_synced(fd, content)
+            self._write_content(fd, content, sync)
             if os.fstat(fd).st_size != len(content):
                 raise IOError(f"Short write to {temp_path}: {os.fstat(fd).st_size} of {len(content)} bytes")
             closing, fd = fd, -1
@@ -186,14 +191,15 @@ class LocalStorageBackend(StorageBackend):
             if not complete:
                 _remove_quietly(temp_path)
 
-    def _write_synced(self, fd: int, content: bytes) -> None:
-        """Write and sync `content`, and compare the clock that dates the file with ours."""
+    def _write_content(self, fd: int, content: bytes, sync: bool = True) -> None:
+        """Write `content`, and compare the clock that dates the file with ours."""
         earliest = time.time()
         # A single os.write() may write fewer bytes than asked (#74).
         view = memoryview(content)
         while view:
             view = view[os.write(fd, view):]
-        os.fsync(fd)
+        if sync:
+            os.fsync(fd)
         self._clock.observe(os.fstat(fd).st_mtime, earliest, time.time())
 
     def _read_clock(self) -> None:
@@ -212,7 +218,7 @@ class LocalStorageBackend(StorageBackend):
             logger.warning(f"Disk full: the clock of {self.base_path} is taken to be this host's clock")
             return
         try:
-            self._write_synced(fd, b"0")
+            self._write_content(fd, b"0")
         except OSError as e:
             if e.errno not in STORAGE_FULL:
                 raise

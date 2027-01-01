@@ -138,7 +138,7 @@ def test_code_that_runs_inside_the_lock_cannot_free_it(lock_path):
 
 
 _OPERATIONS = [
-    "read_file", "write_file", "write_files", "exists", "has_content", "list_files", "delete_file",
+    "read_file", "write_file", "write_files", "write_markers", "exists", "has_content", "list_files", "delete_file",
     "create_exclusive", "now_ms",
 ]
 
