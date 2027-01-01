@@ -94,7 +94,7 @@ jobs:
         run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=10 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
 
   mixed:
-    name: "Clients of 0.11.3 and of this version on one table"
+    name: "Clients of 0.11.3, of 0.12.0 and of this version on one table"
     needs: [lint]
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 20
@@ -105,9 +105,12 @@ jobs:
           set -eu
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
-      - name: both versions write to one table
-        run: AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
+          uv pip install --python .venv/bin/python --target old/0.11.3 --no-deps "datashard==0.11.3"
+          uv pip install --python .venv/bin/python --target old/0.12.0 --no-deps "datashard==0.12.0"
+      - name: 0.11.3 and this version write to one table
+        run: AUDIT_OLD_SITE="$PWD/old/0.11.3" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
+      - name: 0.12.0 and this version write to one table
+        run: AUDIT_OLD_SITE="$PWD/old/0.12.0" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
 
   interleavings:
     name: "A writer and a garbage collection in 5,800 orders of steps"
