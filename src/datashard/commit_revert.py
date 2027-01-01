@@ -4,15 +4,18 @@ Taking a commit back whose files were deleted while the process was suspended (#
 The version stays, because a version hint may name it. The next version has the table as it
 was before, with the changes of other writers. It names only files that the newest version
 still protects from garbage collection, or files that this process has claimed.
+
+This happens only after a file was found missing, when nobody can read the version anyway.
 """
 
 import json
+import time
 from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
+from .elapsed import Stopwatch
 from .exceptions import AmbiguousCommitError, ConcurrentModificationException
-from .storage_backend import CASConflictError
 from .version_hint import metadata_file_name
 
 if TYPE_CHECKING:
@@ -22,6 +25,9 @@ if TYPE_CHECKING:
     from .storage_backend import StorageBackend
 
 MAX_REVERT_ATTEMPTS = 3
+# Garbage collection needs at least this long to delete a version that another writer
+# committed. After a shorter attempt, a create that succeeded was the first one.
+STALL_SECONDS = 300.0
 
 # What a commit of rows changes in the metadata document.
 _FIELDS_OF_ROWS = frozenset({
@@ -38,8 +44,11 @@ class _RevertMixin:
     base: "TableMetadata"
     content: bytes
     outcome: "CommitOutcome"
-    undone: Optional[Tuple[str, bytes]]
+    # Number and content of the version that takes this one back, the changes of this one that
+    # it keeps, and the time since the newest version was read for it.
+    undone: Optional[Tuple[int, bytes]]
     kept_changes: List[str]
+    reverting: Optional[Stopwatch]
 
     if TYPE_CHECKING:  # provided by _Attempt
 
@@ -47,6 +56,7 @@ class _RevertMixin:
         def lose(self, reason: str) -> ConcurrentModificationException: ...
         def newest_version(self) -> int: ...
         def own_snapshot(self) -> Optional["Snapshot"]: ...
+        def discard(self, version: int) -> None: ...
 
     def revert(self) -> None:
         """Take the snapshot of this version, whose files are gone, out of the table again.
@@ -54,24 +64,41 @@ class _RevertMixin:
         Deleting the version instead could leave a version hint that names nothing. If other
         writers have added files since, their snapshots are built on the missing ones.
         """
-        for _ in range(MAX_REVERT_ATTEMPTS):
-            head = self.newest_version()
-            path = self.path_of(head + 1)
-            self.undone = (path, self.manager.encode_metadata(self.without_own_snapshot(head)))
-            self.kept_changes = self.changes_besides_rows() if head > self.version else []
+        failure: Optional[Exception] = None
+        for attempt in range(1, MAX_REVERT_ATTEMPTS + 1):
             try:
-                self.storage.create_exclusive(*self.undone)
-            except Exception as e:
+                self.create_next_version()
+            except AmbiguousCommitError:
+                raise
+            except Exception as e:  # noqa: BLE001 - classified by what is stored
                 if not self.is_reverted():
-                    if isinstance(e, CASConflictError):
-                        continue
-                    raise self.incomplete(f"it could not be reverted: {e}") from e
-            self.manager._advance_hint(head + 1)
+                    failure = e
+                    time.sleep(0.2 * attempt)
+                    continue
             raise self.reverted()
-        raise self.incomplete("it could not be reverted, because other writers committed each time")
+        raise self.incomplete(f"it could not be reverted: {failure}") from failure
+
+    def create_next_version(self) -> None:
+        self.reverting = Stopwatch.start(self.storage.known_clock_ms)
+        head = self.newest_version()
+        content = self.manager.encode_metadata(self.without_own_snapshot(head))
+        kept_changes = self.changes_besides_rows() if head > self.version else []
+        self.undone, self.kept_changes = (head + 1, content), kept_changes
+        self.storage.create_exclusive(self.path_of(head + 1), content)
 
     def reverted(self) -> Union[AmbiguousCommitError, ConcurrentModificationException]:
-        """The error of this attempt after its snapshot was taken out of the table again."""
+        """The error of this attempt after its snapshot was taken out of the table again.
+
+        After another long pause, other writers can have taken the number of that version, and
+        garbage collection can have deleted theirs or the files that were claimed.
+        """
+        assert self.undone is not None and self.reverting is not None
+        version = self.undone[0]
+        if self.reverting.seconds() > STALL_SECONDS:
+            if self.newest_version() > version:
+                self.discard(version)
+            return self.incomplete("another long pause followed while it was being reverted")
+        self.manager._advance_hint(version)
         reason = f"Garbage collection deleted files of version {self.version} during a long pause"
         if self.kept_changes:
             return AmbiguousCommitError(
@@ -83,9 +110,9 @@ class _RevertMixin:
     def is_reverted(self) -> bool:
         if self.undone is None:
             return False
-        path, content = self.undone
+        version, content = self.undone
         try:
-            return self.storage.read_file(path) == content
+            return self.storage.read_file(self.path_of(version)) == content
         except FileNotFoundError:
             return False
 
@@ -98,7 +125,7 @@ class _RevertMixin:
     def incomplete(self, reason: str) -> AmbiguousCommitError:
         return AmbiguousCommitError(
             f"Version {self.version} was stored after a long pause, garbage collection has deleted files "
-            f"that it names or is about to, and {reason}. Table.verify() shows whether files are missing"
+            f"that it names, and {reason}. Table.verify() shows which files are missing"
         )
 
     def without_own_snapshot(self, head: int) -> "TableMetadata":

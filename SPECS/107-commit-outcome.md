@@ -50,6 +50,15 @@
 - [REQ-28] If these files cannot be claimed, then the transaction shall raise `AmbiguousCommitError` and keep the created version.
 - [REQ-29] The next version of REQ-11 shall not contain other snapshots that the transaction had expired.
   - Why: garbage collection can have deleted their files.
+- [REQ-30] If the files that the stored version names exist, then the transaction shall keep that version as the newest one.
+  - Why: a killed collector left an intent that named the files. The writer took a good commit back, and a second long pause in that step could make the table unreadable.
+- [REQ-31] If an intent names a file of the stored version, then the transaction shall wait until the intent is removed or 11 minutes old.
+  - Why: the collector sends no delete request later than 10 minutes after the intent (#109 REQ-09), and one minute is left for the last request.
+- [REQ-32] If such an intent remains on S3 and the files exist, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+  - Why: a request that was sent before the collector was killed can still arrive.
+- [REQ-33] If the creation of the version of REQ-11 takes more than 5 minutes, then the transaction shall raise `AmbiguousCommitError`.
+  - Why: other writers can have used that version number meanwhile, and garbage collection can have freed it again. The limit is that of REQ-10.
+- [REQ-34] If the storage fails while the transaction writes the version of REQ-11, then the transaction shall try again, at most 3 times in all.
 
 ## SYNTHESIS
 
@@ -103,3 +112,8 @@
 - [ ] REQ-27: not verified yet
 - [ ] REQ-28: not verified yet
 - [ ] REQ-29: not verified yet
+- [ ] REQ-30: not verified yet
+- [ ] REQ-31: not verified yet
+- [ ] REQ-32: not verified yet
+- [ ] REQ-33: not verified yet
+- [ ] REQ-34: not verified yet

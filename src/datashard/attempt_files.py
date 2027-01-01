@@ -3,17 +3,21 @@ The new files that a commit attempt names, and their protection from garbage col
 when the attempt takes long (#107, #109).
 """
 
+import time
 from typing import Callable, List, Optional, Set
 
 from .data_structures import TableMetadata
 from .exceptions import (
+    AmbiguousCommitError,
     ConcurrentModificationException,
     GarbageCollectionAborted,
     GarbageCollectionConflict,
 )
-from .gc_intents import wait_until_unannounced
+from .gc_intents import wait_until_deletions_end
 from .gc_reachability import Reachability, reader_at
 from .inflight_markers import CLAIM_AGAIN_AFTER_SECONDS, _InflightMixin, _relative
+
+MAX_READ_ATTEMPTS = 3
 
 
 class AttemptFiles:
@@ -49,23 +53,30 @@ class AttemptFiles:
             ) from e
 
     def gone(self, metadata: TableMetadata) -> Set[str]:
-        """The files that a snapshot of `metadata` names and that are missing. All of them if a
-        collector is about to delete one.
+        """The files that a snapshot of `metadata` names and that are missing.
 
         For a version that is stored already: a collector that has not read the metadata
-        since then has announced the files that it deletes. The other files of the attempt do
-        not matter. A commit can write a manifest and replace it before the version is stored.
+        since then has announced the files that it deletes, so the answer waits for it. The
+        other files of the attempt do not matter. A commit can write a manifest and replace it
+        before the version is stored.
+
+        Raises:
+            AmbiguousCommitError: no file is missing, but a request to delete one can still be
+                on its way to S3.
         """
         storage = self._owner.file_manager.storage
         resolve, named = storage.path_resolver(), self._files_of(metadata)
         paths = [p for p in self._all() if named is None or p in named or resolve(p) in named]
         if not paths:
             return set()
-        try:
-            wait_until_unannounced(storage, {name for p in paths for name in (p, resolve(p))})
-        except GarbageCollectionConflict:
-            return set(paths)
-        return set(storage.missing_files(paths))
+        announced = wait_until_deletions_end(storage, {name for p in paths for name in (p, resolve(p))})
+        missing = set(storage.missing_files(paths))
+        if announced and not missing and not storage.atomic_write_failures:
+            raise AmbiguousCommitError(
+                "The commit is stored and its files exist. A garbage collection that was stopped has announced "
+                "that it deletes one of them, and its last request can still arrive"
+            )
+        return missing
 
     def are_named(self, paths: Set[str], metadata: TableMetadata) -> bool:
         """Whether a snapshot of `metadata` names one of `paths`. True if that is not readable."""
@@ -87,9 +98,14 @@ class AttemptFiles:
 
     def _files_of(self, metadata: TableMetadata) -> Optional[Set[str]]:
         """All files that the snapshots of `metadata` need. None if they cannot be read."""
-        reachable = Reachability(reader_at(self._owner.file_manager, metadata.location))
-        try:
-            reachable.add_current(metadata)
-        except GarbageCollectionAborted:
-            return None
-        return reachable.manifest_lists | reachable.manifests | reachable.data_files
+        for attempt in range(1, MAX_READ_ATTEMPTS + 1):
+            reachable = Reachability(reader_at(self._owner.file_manager, metadata.location))
+            try:
+                reachable.add_current(metadata)
+            except GarbageCollectionAborted as e:
+                if isinstance(e.__cause__, FileNotFoundError):
+                    return None
+                time.sleep(0.2 * attempt)
+            else:
+                return reachable.manifest_lists | reachable.manifests | reachable.data_files
+        return None

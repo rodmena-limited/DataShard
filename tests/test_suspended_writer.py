@@ -3,6 +3,7 @@ A writer that is suspended for hours inside a commit, while other writers commit
 collection runs (#107, #109).
 """
 import errno
+import glob
 import os
 import threading
 
@@ -290,7 +291,8 @@ def test_a_commit_whose_files_were_rewritten_and_collected(table, monkeypatch, s
 @pytest.mark.parametrize("moment", ["manifest list", "before the create", "inside the create"])
 def test_a_writer_resumes_while_a_collector_deletes_its_manifests(table, monkeypatch, moment):
     """The writer was suspended for 25 hours. The collector has looked for the last time when
-    the writer resumes."""
+    the writer resumes. Inside the create, the writer stores the version and then waits for the
+    collector."""
     monkeypatch.setattr(gc_intents, "WRITER_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(gc_intents, "_POLL_SECONDS", 0.05)
     writer = load_table(table.table_path)
@@ -326,11 +328,13 @@ def test_a_writer_resumes_while_a_collector_deletes_its_manifests(table, monkeyp
         if not seen and any(path.endswith(".avro") for path in paths):
             seen.extend(paths)
             resumed.set()
-            thread.join(60)
+            thread.join(1 if moment == "inside the create" else 60)
         return delete_files(paths, guard=guard)
 
     monkeypatch.setattr(collector.storage, "delete_files", delete_after_the_writer)
     make_older(table, 25)
+    for path in glob.glob(table.table_path + "/data/*"):
+        os.utime(path)
     suspend_until(monkeypatch, 25)
     collector.garbage_collect()
     resumed.set()

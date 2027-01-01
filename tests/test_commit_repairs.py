@@ -15,7 +15,6 @@ from datashard import (
     Schema,
     attempt_files,
     create_table,
-    gc_intents,
     load_table,
 )
 from datashard.snapshot_manager import SnapshotManager
@@ -25,7 +24,6 @@ from .commit_helpers import (
     collect_after,
     files_of,
     lose_a_data_file_in_the_create,
-    raise_on,
     rows_of,
     suspend_until,
 )
@@ -167,23 +165,31 @@ def test_a_restored_snapshot_names_no_missing_parent(table, monkeypatch):
     assert [s.parent_snapshot_id for s in snapshots] == [None]
 
 
-@pytest.mark.parametrize("hours", [0, 2])
-def test_a_failed_create_when_the_versions_cannot_be_listed(table, monkeypatch, hours):
+@pytest.mark.parametrize("hours, failures, outcome", [
+    (0, 99, "not_committed"), (2, 99, "unknown"), (2, 1, "not_committed"),
+])
+def test_a_failed_create_when_the_versions_cannot_be_listed(table, monkeypatch, hours, failures, outcome):
     """Garbage collection cannot have deleted the version in a short attempt."""
-    before, fired = files_of(table), []
+    before, listed = files_of(table), []
+    list_files = table.storage.list_files
+
+    def failing(prefix):
+        listed.append(prefix)
+        if len(listed) <= failures:
+            raise OSError(errno.EIO, "no listing")
+        return list_files(prefix)
 
     def create(path, content):
         suspend_until(monkeypatch, hours)
-        no_listing = OSError(errno.EIO, "no listing")
-        fired.append(raise_on(table.storage, monkeypatch, "list_files", lambda p: p == "metadata", no_listing))
+        monkeypatch.setattr(table.storage, "list_files", failing)
         raise OSError(errno.EIO, "injected")
 
     monkeypatch.setattr(table.storage, "create_exclusive", create)
-    with pytest.raises(AmbiguousCommitError if hours else OSError) as caught:
+    with pytest.raises(AmbiguousCommitError if outcome == "unknown" else OSError) as caught:
         table.append_records([{"id": 2}])
-    assert fired == [["metadata"]]
-    assert caught.value.commit_outcome == ("unknown" if hours else "not_committed")
-    assert (files_of(table) == before) is (hours == 0)
+    assert listed == ["metadata"] * min(failures + 1, 3)
+    assert caught.value.commit_outcome == outcome
+    assert (files_of(table) == before) is (outcome == "not_committed")
     assert rows_of(table) == [1]
 
 
@@ -219,27 +225,28 @@ def test_a_manifest_that_the_commit_itself_replaced_may_be_gone(table, monkeypat
 
 
 def test_a_commit_is_not_taken_back_to_a_snapshot_without_files(table, monkeypatch):
-    """A killed collector left an announcement that names a file of the commit. The commit had
-    expired the snapshot before it, and another collection has deleted the files of that one."""
-    monkeypatch.setattr(gc_intents, "WRITER_WAIT_SECONDS", 0.2)
-    monkeypatch.setattr(gc_intents, "_POLL_SECONDS", 0.05)
+    """The commit had expired the snapshot before it, and a collection has deleted the files of that
+    one. Then the data file of the commit is lost."""
     table.append_records([{"id": 10}])
-    collected = []
+    earlier, collected = {f.file_path for f in table._get_all_data_files()}, []
 
     def meanwhile():
         collected.append(collect_after(table, 30)["manifest_files"])
-        other = load_table(table.table_path)
-        gc_intents.write_intent(other.storage, [f.file_path.lstrip("/") for f in other._get_all_data_files()])
+        for path in {f.file_path for f in load_table(table.table_path)._get_all_data_files()} - earlier:
+            os.remove(f"{table.table_path}/{path.lstrip('/')}")
+            collected.append(path)
 
     _pause_after_the_create(table, monkeypatch, meanwhile)
+    version = _newest_version(table)
     tx = table.new_transaction().begin()
     tx.append_data([{"id": 2}])
     tx.expire_snapshots(retain_last=1)
     with pytest.raises(AmbiguousCommitError, match="files of the snapshot before it are missing too") as caught:
         tx.commit()
     assert caught.value.commit_outcome == "unknown"
-    assert collected[0] >= 1
-    assert rows_of(table) == [1, 2, 10]
+    assert collected[0] >= 1 and len(collected) == 2
+    assert _newest_version(table) == version + 1
+    assert {f.file_path for f in load_table(table.table_path)._get_all_data_files()} == {*earlier, collected[1]}
 
 
 def test_the_snapshot_that_is_needed_again_is_protected(table, monkeypatch):
