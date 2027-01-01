@@ -12,7 +12,7 @@ from .exceptions import (
     GarbageCollectionConflict,
 )
 from .gc_intents import wait_until_unannounced
-from .gc_reachability import Reachability
+from .gc_reachability import Reachability, reader_at
 from .inflight_markers import CLAIM_AGAIN_AFTER_SECONDS, _InflightMixin, _relative
 
 
@@ -48,17 +48,19 @@ class AttemptFiles:
                 f"Garbage collection deletes manifests of this commit, which took a long pause: {e}"
             ) from e
 
-    def gone(self) -> Set[str]:
-        """The files that are missing. All of them if a collector is about to delete one.
+    def gone(self, metadata: TableMetadata) -> Set[str]:
+        """The files that a snapshot of `metadata` names and that are missing. All of them if a
+        collector is about to delete one.
 
         For a version that is stored already: a collector that has not read the metadata
-        since then has announced the files that it deletes.
+        since then has announced the files that it deletes. The other files of the attempt do
+        not matter. A commit can write a manifest and replace it before the version is stored.
         """
-        paths = self._all()
+        storage = self._owner.file_manager.storage
+        resolve, named = storage.path_resolver(), self._files_of(metadata)
+        paths = [p for p in self._all() if named is None or p in named or resolve(p) in named]
         if not paths:
             return set()
-        storage = self._owner.file_manager.storage
-        resolve = storage.path_resolver()
         try:
             wait_until_unannounced(storage, {name for p in paths for name in (p, resolve(p))})
         except GarbageCollectionConflict:
@@ -71,13 +73,21 @@ class AttemptFiles:
         resolve = self._owner.file_manager.storage.path_resolver()
         return named is None or any(name in named for path in paths for name in (path, resolve(path)))
 
-    def exist_for(self, metadata: TableMetadata) -> bool:
-        """Whether all files that the snapshots of `metadata` need exist."""
+    def claim(self, metadata: TableMetadata) -> bool:
+        """Protect all files of the snapshots of `metadata` from garbage collection. False if one
+        is missing or about to be deleted."""
         named = self._files_of(metadata)
-        return named is not None and not self._owner.file_manager.storage.missing_files(sorted(named))
+        if named is None:
+            return False
+        try:
+            self._owner._claim_files(sorted(named))
+        except (FileNotFoundError, GarbageCollectionConflict):
+            return False
+        return True
 
     def _files_of(self, metadata: TableMetadata) -> Optional[Set[str]]:
-        reachable = Reachability(self._owner.file_manager)
+        """All files that the snapshots of `metadata` need. None if they cannot be read."""
+        reachable = Reachability(reader_at(self._owner.file_manager, metadata.location))
         try:
             reachable.add_current(metadata)
         except GarbageCollectionAborted:

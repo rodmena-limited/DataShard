@@ -19,7 +19,7 @@
 - [REQ-09] If the head holds another snapshot with this commit's sequence number, then the transaction shall retry on a fresh base.
 - [REQ-10] If the head proves neither outcome after an attempt of more than 5 minutes, then the transaction shall raise `AmbiguousCommitError` and keep its files.
   - Why: garbage collection needs at least 5 minutes to delete a version, so a shorter attempt was the first to create it.
-- [REQ-11] If files of the created version were deleted during the attempt, then the transaction shall commit a next version without its own snapshot.
+- [REQ-11] If files that the new snapshot names were deleted during the attempt, then the transaction shall commit a next version without that snapshot.
   - Why: a process that was suspended for a day between its last check and the create committed rows without files.
 - [REQ-14] When that next version is stored, the transaction shall count the attempt as lost.
 - [REQ-15] If an interrupt arrives after that next version was stored, then `commit_outcome` shall be `not_committed`.
@@ -31,7 +31,7 @@
 - [REQ-17] If the created version is missing and a newer version names its snapshot, then the transaction shall report success.
   - Why: garbage collection had deleted the superseded version during a pause. An interrupt then reported `not_committed`, and the rollback deleted files that the table used.
 - [REQ-18] If the created version is missing and the newest version does not show its owner, then the transaction shall raise `AmbiguousCommitError` and keep its files.
-- [REQ-19] If no snapshot names the missing files and the next snapshot was built on this commit, then the transaction shall report success.
+- [REQ-19] If no snapshot names the missing files and no later version went back to an earlier snapshot, then the transaction shall report success.
   - Why: other writers had rewritten the files, expired the snapshot and collected the originals. The transaction reported `unknown` for rows that were in the table.
 - [REQ-20] If another writer has expired the snapshot before the version of REQ-11, then the next version shall contain that earlier snapshot again.
   - Why: the only snapshot left was the one without files.
@@ -44,6 +44,12 @@
 - [REQ-24] The next version of REQ-11 shall not name a parent snapshot that the version does not contain.
 - [REQ-25] If the create fails on local storage within 5 minutes and the versions cannot be listed, then the transaction shall report `not_committed`.
   - Why: garbage collection cannot have deleted the version in that time, see REQ-10.
+- [REQ-26] If only files that no snapshot names are missing, then the transaction shall report success.
+  - Why: a commit can write a manifest and replace it. Its collection made the writer take a good commit back, to a snapshot whose files were gone. Nobody could read the table.
+- [REQ-27] If the next version of REQ-11 needs a snapshot that the newest version does not have, then the transaction shall first claim the files of that snapshot.
+- [REQ-28] If these files cannot be claimed, then the transaction shall raise `AmbiguousCommitError` and keep the created version.
+- [REQ-29] The next version of REQ-11 shall not contain other snapshots that the transaction had expired.
+  - Why: garbage collection can have deleted their files.
 
 ## SYNTHESIS
 
@@ -93,3 +99,7 @@
 - [ ] REQ-23: not verified yet
 - [ ] REQ-24: not verified yet
 - [ ] REQ-25: not verified yet
+- [ ] REQ-26: not verified yet
+- [ ] REQ-27: not verified yet
+- [ ] REQ-28: not verified yet
+- [ ] REQ-29: not verified yet

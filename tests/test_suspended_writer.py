@@ -444,7 +444,7 @@ def test_the_snapshot_before_it_was_expired_by_another_writer(table, monkeypatch
 
     lose_a_data_file_in_the_create(table, monkeypatch, then)
     if files_of_the_base == "missing":
-        with pytest.raises(AmbiguousCommitError, match="the snapshot before it has expired") as caught:
+        with pytest.raises(AmbiguousCommitError, match="files of the snapshot before it are missing too") as caught:
             table.append_records([{"id": 2}])
         assert caught.value.commit_outcome == "unknown"
         return

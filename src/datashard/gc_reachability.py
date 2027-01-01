@@ -59,6 +59,13 @@ class _KnownLocations:
         return self._locations
 
 
+def reader_at(file_manager: FileManager, location: Optional[str]) -> FileManager:
+    """Reads the manifests of a version that was written when the table was at `location`."""
+    locations = file_manager.metadata_manager.known_locations() + [location]
+    known = cast(MetadataManager, _KnownLocations(locations))
+    return FileManager(file_manager.table_path, known, file_manager.storage)
+
+
 class Reachability:
     """Manifest lists, manifests and data files to keep, as table-relative paths."""
 
@@ -110,12 +117,7 @@ class Reachability:
         needed_since = cutoff_ms
         if any(mtime_ms > cutoff_ms for _version, mtime_ms, _path in versions):
             needed_since = min([cutoff_ms, *(mtime_ms for _v, mtime_ms, path in versions if path == oldest_needed)])
-        locations = metadata_manager.known_locations() + ([metadata.location] if metadata else [])
-        reader = FileManager(
-            self.file_manager.table_path,
-            cast(MetadataManager, _KnownLocations(locations)),
-            self.file_manager.storage,
-        )
+        reader = reader_at(self.file_manager, metadata.location if metadata else None)
         for snapshot in metadata.snapshots if metadata else []:
             if snapshot.manifest_list:
                 length, checksum = FileManager.snapshot_list_integrity(snapshot)

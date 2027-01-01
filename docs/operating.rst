@@ -352,10 +352,15 @@ version's commit are then no longer in the table.
 2. Move the damaged file out of ``metadata/``.
 3. Write the number of the version before it into ``metadata/version-hint.text``. If
    ``v8.metadata.json`` was damaged, the content is ``7``.
-4. Run ``datashard verify <table>``.
+4. Run ``datashard verify <table>``. It checks the current snapshot only.
+5. Copy the data files of that commit from ``data/`` if you need their rows. The next step deletes
+   files that no snapshot names.
+6. Run ``garbage_collect()``. If it stops because a manifest list is missing, run
+   ``expire_snapshots(retain_last=1)`` and then ``garbage_collect()`` again. This happens when the
+   damaged version had expired snapshots.
 
-The data files of that commit are still in ``data/``. Copy them before the next
-``garbage_collect()``, which deletes files that no snapshot names.
+If step 4 reports missing files, the damaged version had also expired the snapshot before it, and a
+collection has deleted the files of that snapshot. Only a backup helps then.
 
 Processes that fork
 -------------------
