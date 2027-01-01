@@ -200,9 +200,18 @@ def test_an_announcement_does_not_hide_the_owner_of_the_version(table, monkeypat
     assert 3 not in _versions(table)
 
 
-def test_manifests_that_cannot_be_read_do_not_start_it(table, monkeypatch):
+@pytest.mark.parametrize("replaced_a_manifest", [False, True])
+def test_manifests_that_cannot_be_read_do_not_start_it(table, monkeypatch, replaced_a_manifest):
+    """The commit can have written a manifest and replaced it. That one is collected, and only the
+    other manifests show that it does not matter."""
+    with table.new_transaction() as tx:
+        tx.append_data([{"id": 10}])
+        tx.append_data([{"id": 11}])
+        written = list(tx._written_files)
+    table.set_properties({"datashard.manifest.compaction-threshold": "2"})
     table.metadata_manager.lock_provider = NoLock()
-    create, read, failed = table.storage.create_exclusive, table.storage.read_file, []
+    create, read = table.storage.create_exclusive, table.storage.read_file
+    failed, collected, versions = [], [], _versions(table)
 
     def failing(path):
         if path.endswith(".avro"):
@@ -212,15 +221,22 @@ def test_manifests_that_cannot_be_read_do_not_start_it(table, monkeypatch):
 
     def late(path, content):
         create(path, content)
+        collected.append(collect_after(table, 30)["manifest_files"])
         suspend_until(monkeypatch, 30)
         monkeypatch.setattr(table.storage, "read_file", failing)
 
     monkeypatch.setattr(table.storage, "create_exclusive", late)
+    tx = table.new_transaction().begin()
+    if replaced_a_manifest:
+        tx.delete_files([written[0]])
+    else:
+        tx.append_data([{"id": 2}])
     with pytest.raises(AmbiguousCommitError, match="manifests of the commit cannot be read") as caught:
-        table.append_records([{"id": 2}])
+        tx.commit()
     assert len(failed) >= 3 and caught.value.commit_outcome == "unknown"
-    assert _versions(table) == [1, 2, 3]
-    assert rows_of(table) == [1, 2]
+    assert collected == [1 if replaced_a_manifest else 0]
+    assert _versions(table) == [*versions, versions[-1] + 1]
+    assert rows_of(table) == ([1, 11] if replaced_a_manifest else [1, 2, 10, 11])
 
 
 # ------------------------------------------------------------------ another pause
