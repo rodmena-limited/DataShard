@@ -6,6 +6,9 @@ is only takeable once it is older than the lease, so the deadline always expired
 and every acquire after a crash raised TimeoutError - which is what a user's S3
 migration hit. Both directions are probed, because a lock that always yields is not a
 lock; the control shows the old arrangement failing on the same fixture.
+
+S3 gives times in whole seconds, so a lock can look up to one second younger than it is.
+MARGIN leaves room for that.
 """
 import time
 import uuid
@@ -21,7 +24,7 @@ if s3 is None:
 from datashard.lock_provider import S3LockProvider  # noqa: E402
 
 KEY = f"probe-{uuid.uuid4().hex[:8]}/.locks/metadata.lock"
-LEASE, MARGIN = 2, 0.5
+LEASE, MARGIN = 2, 2.0
 
 # 1. a lock whose holder is gone must be taken over inside ONE acquire
 s3.put_object(Bucket=bucket, Key=KEY, Body=b"a-process-that-died")

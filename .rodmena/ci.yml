@@ -110,7 +110,7 @@ jobs:
         run: AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
 
   interleavings:
-    name: "Every order of steps of a writer and a garbage collection"
+    name: "A writer and a garbage collection in 5,800 orders of steps"
     needs: [lint]
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 40
@@ -121,10 +121,10 @@ jobs:
           set -eu
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: all schedules and 1,500 random ones for each writer
+      - name: all planned schedules and 1,500 random ones for each writer
         run: |
           export DATASHARD_TEST_STRIDE=1 DATASHARD_TEST_RANDOM=1500
-          .venv/bin/python -m pytest tests/test_gc_interleavings.py -n 4 -q -rP --durations=10
+          .venv/bin/python -m pytest tests/test_gc_interleavings.py -n 4 -q -rP --show-capture=stdout --log-level=ERROR --durations=10
 
   interrupts:
     name: "An interrupt at every third instruction of a commit"

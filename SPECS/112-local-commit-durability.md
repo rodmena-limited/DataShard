@@ -57,22 +57,22 @@
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
-- [ ] REQ-10: not verified yet
-- [ ] REQ-11: not verified yet
-- [ ] REQ-12: not verified yet
-- [ ] REQ-13: not verified yet
-- [ ] REQ-14: not verified yet
-- [ ] REQ-15: not verified yet
-- [ ] REQ-16: not verified yet
-- [ ] REQ-17: not verified yet
-- [ ] REQ-18: not verified yet
-- [ ] REQ-19: not verified yet
+- [x] REQ-01: `tests/test_local_durability.py::test_commits_work_without_hard_links`; `tests/test_local_durability.py::test_only_one_of_many_creators_wins_without_hard_links`; `tests/test_local_durability.py::test_a_full_disk_leaves_no_version_file`; `probe_v0120_local_commit_durability.py` cuts the writes off through RLIMIT_FSIZE in 60 appends, 0 damaged the table (0.11.3: the first one did)
+- [x] REQ-02: `tests/test_local_durability.py::test_an_empty_version_file_is_not_a_version`
+- [x] REQ-03: `tests/test_local_durability.py::test_an_abandoned_placeholder_is_replaced`; `tests/test_local_durability.py::test_a_suspended_owner_of_a_placeholder_does_not_overwrite_its_successor`; `tests/test_local_durability.py::test_a_placeholder_that_its_owner_fills_at_the_last_moment_is_left_alone`
+- [x] REQ-04: `tests/test_local_durability.py::test_a_young_placeholder_is_a_conflict`; `tests/test_local_durability.py::test_a_version_with_content_is_never_replaced`
+- [x] REQ-05: `tests/test_local_durability.py::test_create_table_syncs_each_directory_it_creates`; probe parents-of-new-directories-are-synced: 4 of 4 (0.11.3: 0 of 4). A real power loss was not tested
+- [x] REQ-06: `tests/test_local_durability.py::test_a_stalled_reader_does_not_move_the_hint_back`; `tests/test_local_durability.py::test_a_reader_moves_a_lagging_hint_forward`; probe a-stalled-reader (0.11.3: hint 4, table unreadable)
+- [x] REQ-07: `tests/test_local_durability.py::test_a_reader_leaves_the_hint_alone_while_a_writer_has_the_lock`; `tests/test_local_durability.py::test_a_reader_without_write_permission_sees_the_newest_version`
+- [x] REQ-08: `tests/test_local_durability.py::test_a_hint_that_names_a_collected_version_leads_to_the_newest`
+- [x] REQ-09: `tests/test_local_durability.py::test_a_missing_current_version_is_an_error`
+- [x] REQ-10: `tests/test_local_durability.py::test_an_error_while_a_directory_is_synced`: EIO stops the append, EINVAL and ENOTSUP do not
+- [x] REQ-11: `tests/test_local_durability.py::test_a_hint_that_names_an_empty_version_is_ignored`
+- [x] REQ-12: `tests/test_local_durability.py::test_a_version_has_the_time_of_its_commit`
+- [x] REQ-13: `tests/test_local_durability.py::test_a_table_whose_creator_was_killed`; `tests/test_local_durability.py::test_a_creator_waits_for_the_metadata_of_another_one`
+- [x] REQ-14: `tests/test_local_durability.py::test_a_version_has_the_time_of_its_commit_after_a_pause_in_the_publication` with and without hard links
+- [x] REQ-15: `tests/test_local_durability.py::test_a_filesystem_that_refuses_to_set_file_times`
+- [x] REQ-16: `tests/test_damaged_version.py::test_an_empty_version_is_damage_on_a_filesystem_with_hard_links`
+- [x] REQ-17: `tests/test_damaged_version.py::test_a_refused_link_to_a_file_of_another_user_does_not_hide_damage`
+- [x] REQ-18: `tests/test_damaged_version.py::test_the_documented_repair_of_a_damaged_version` for an empty and for a cut-off file
+- [x] REQ-19: `tests/test_damaged_version.py::test_the_documented_repair_of_a_damaged_version`; `tests/test_damaged_version.py::test_the_documented_repair_when_the_damaged_version_was_an_expiry`

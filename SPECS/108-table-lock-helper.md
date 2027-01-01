@@ -21,9 +21,9 @@ Solution domain: scoped resource ownership; concept: acquire inside `try`, idemp
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
+- [x] REQ-01: `tests/test_lock_release.py::test_each_user_of_the_table_lock_goes_through_the_helper` (source check: one acquire call in the package)
+- [x] REQ-02: `tests/test_lock_release.py::test_an_interrupt_at_any_instruction_leaves_the_lock_free`: each bytecode instruction of the helper, the provider and `FileLock`, after success and after an error; the first draft left the lock held at 4 instructions; on S3 `tests/test_s3_lock_faults.py::test_an_interrupted_acquire_leaves_no_lock`
+- [x] REQ-03: `tests/test_lock_release.py::test_the_action_does_not_run_without_the_lock`; on S3 `tests/test_s3_lock_faults.py::test_an_acquire_gives_up_at_its_deadline_when_s3_does_not_answer`
+- [x] REQ-04: `tests/test_s3_lock_faults.py::test_each_acquire_uses_a_new_id`
+- [x] REQ-05: `tests/test_lock_release.py::test_a_waiter_takes_the_lock_when_it_is_released`; `tests/test_lock_release.py::test_the_lock_of_a_killed_process_is_free_at_once`; on S3 `tests/test_s3_lock_faults.py::test_a_waiter_gets_the_lock_when_it_is_released`
+- [x] REQ-06: `tests/test_lock_release.py::test_code_that_runs_inside_the_lock_cannot_free_it`; `tests/test_lock_release.py::test_an_append_from_inside_a_commit_of_the_same_table`

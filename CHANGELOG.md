@@ -95,7 +95,30 @@ and upgrade them together.
 - `docs/operating.rst` describes garbage collection next to running writers, failed commits, forks,
   clocks, and the repair of a damaged metadata version. The error for such a version names its file.
 
-@@VERIFIED@@
+### Verified
+- 923 tests pass on Python 3.10 to 3.14, and with pyarrow 24.0.0, 26.0.1 and the newest version.
+- A writer and a garbage collection took turns in 2,832 planned orders, which cover each position of up
+  to three changes of turn, and in 3,000 random orders with two collections. No file of a committed
+  row was deleted.
+- 16 new probes cover the fixes of this release and the next one. Each was first run on 0.11.3 and
+  reported at least one fault there.
+- An interrupt was raised at every third instruction of an append: in 4,610 runs without and in 8,773
+  runs with a lost race. No row was lost or stored twice. The reported outcome was right, or `unknown`.
+- Writers, collectors and readers were killed 147 times at random, on a filesystem with and one without
+  hard links. All 1,255 confirmed appends are there, while 1,194 files were collected.
+- 16 processes made 400 appends to one table on local storage. All rows are there. The slowest append
+  took 14.8 s, which 0.13.0 will improve.
+- Four writers of 0.11.3 and four of this release appended to one table while this release collected
+  garbage. Both versions read the 200 confirmed rows afterwards, on local storage (364 files and
+  manifests deleted meanwhile) and on a simulated S3 server (309 deleted).
+- An independent reviewer read the commit code six times. Each review found cases that the one before
+  had missed, most of them with a process that is suspended for more than an hour. The last one found
+  none that occurs in normal operation.
+
+The numbers come from CI runs in which the library code was the same as in this release.
+
+Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. OVH Object
+Storage was not used for this release. The S3 tests ran against moto, a simulated server.
 
 ## [0.11.3] - 2027-01-01
 
