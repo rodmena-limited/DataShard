@@ -277,6 +277,10 @@ storage and older snapshots keep naming them. After those snapshots expire,
 ``min_input_files`` leaves a partition alone until it has that many small files, and
 ``dry_run=True`` reports the plan without committing.
 
+A rewrite merges at most 1 GiB of decoded data at a time and needs memory for that, for one more
+file and for the output. Files of which two do not fit into 1 GiB are left alone. The dry run
+does not read the files and lists them too.
+
 Filters, and what pruning does and does not do
 ----------------------------------------------
 

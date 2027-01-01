@@ -5,6 +5,48 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - unreleased
+
+The last of three releases that fix the findings of the audit. It refuses wrong input that older
+versions accepted, and it lowers the cost of appends, scans and maintenance.
+
+### Changed behaviour
+- **`append_files()` refuses files that would be counted wrongly (#118).** It raises `ValueError` for a
+  file that the table or the transaction already holds, and for a file of a partitioned table that
+  lacks a partition value. Pass `None` under the name of the field if the value is null. Row count
+  and size now come from the file. If your count differs, a warning says so.
+- **Storage that has disappeared is an error (#124).** An open table whose directory was removed or
+  unmounted used to return no rows. Reads and writes now raise `FileNotFoundError`, and so does
+  `Table.refresh()`.
+- **Local paths are made absolute when a table is opened (#124).** `Table.table_path` holds the
+  absolute path, and a later `os.chdir()` does not move the table.
+- **A lock file that cannot be opened raises `PermissionError` at once (#126).** Before, the caller
+  waited 30 seconds and got a timeout.
+
+### Fixed
+- **Reads waited while another thread waited for the table lock (#120).** A scan next to a waiting
+  writer took 3 seconds. Reads of a `Table` no longer wait for its commits.
+- **A writer could lose the race for a commit again and again (#121).** With 16 writers, the slowest
+  append took 42 seconds. After three lost attempts a transaction now holds the table lock until it
+  has committed. Waiting for the lock no longer makes an append fail, unless 5 minutes have passed.
+- **Long strings were copied into the manifests (#122).** 52 kB of data made 16 MB of metadata.
+  Manifests now hold at most 16 characters of each bound, which is the default of Iceberg.
+- **Every 64th append rewrote the manifest entries of all files (#123).** That took 7.8 seconds at
+  100,000 files. Automatic compaction now leaves manifests of 8 MiB and more as they are.
+  `compact_manifests()` still rewrites all of them.
+- **Each table had its own S3 client (#125).** 40 open tables took 438 MB. Tables with the same
+  endpoint, region and explicit credentials now share one client.
+- **`scan_batches()` read partitions that the filter excludes (#126).** The rows were right.
+- **`parallel=True` read with one thread (#126).** It now uses the CPUs that the process may use.
+- **An append synced its protection markers to disk (#126).** They have no use after a power failure,
+  so this is skipped now.
+- **`rewrite_data_files()` could need many times the size of its input files in memory (#126).** It now
+  merges at most 1 GiB of decoded data at a time.
+- **An append failed when a partition value was too long for a directory name (#126).** Such names are
+  now cut and end in a hash. The value in the metadata is complete.
+
+@@VERIFIED13@@
+
 ## [0.12.0] - 2027-01-01
 
 This release fixes the defects of the audit that sat in the commit, the garbage collection and the
