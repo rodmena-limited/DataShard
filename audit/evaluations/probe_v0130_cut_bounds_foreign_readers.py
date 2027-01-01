@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as root:
     wrong, asked = wrong_answers(root + "/t")
     H.report("duckdb-and-pyiceberg-find-all-rows-with-cut-bounds", not any(wrong.values()),
              f"{asked} filters on {len(values)} files, wrong answers {wrong}")
-    W.shortened_upper_bound = lambda value, _type: value[:16]
+    W.shortened_upper_bound = lambda value, kind: value[:16] if kind == "string" else value
     wrong, asked = wrong_answers(root + "/control")
     H.report("negative-control--bounds-that-are-only-cut-hide-rows", all(wrong.values()),
              f"{asked} filters, wrong answers {wrong}")

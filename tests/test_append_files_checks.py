@@ -3,6 +3,7 @@ Data files that a caller hands to append_files() (#118).
 """
 import os
 import shutil
+import threading
 from dataclasses import replace
 from decimal import Decimal
 
@@ -175,6 +176,30 @@ def test_only_manifests_of_the_newest_snapshot_are_remembered(table, tmp_path):
     _append(table, _foreign_file(table, tmp_path, [6], name="6.parquet"))
     (hashes,) = table.file_manager.path_hashes.values()
     assert len(hashes) == 5
+
+
+def test_threads_append_files_through_one_table(table, tmp_path):
+    given = [_foreign_file(table, tmp_path, [i], name=f"{i}.parquet") for i in range(2, 14)]
+    failures = []
+
+    def append(entries):
+        for entry in entries:
+            try:
+                _append(table, entry)
+            except Exception as e:  # noqa: BLE001 - the test looks at it
+                failures.append(e)
+
+    threads = [threading.Thread(target=append, args=(given[i::4],)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert failures == []
+    assert _rows(table) == list(range(1, 14))
+    for entry in given:
+        with pytest.raises(ValueError, match="in the table already"):
+            _append(table, entry)
+    assert _rows(table) == list(range(1, 14))
 
 
 def test_an_equal_hash_is_not_taken_for_an_equal_path(table, tmp_path, monkeypatch):

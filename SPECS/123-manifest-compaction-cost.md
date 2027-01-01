@@ -7,7 +7,7 @@
 
 - [REQ-01] When automatic compaction runs, the transaction shall merge only manifests below 8 MiB.
   - Why: at 100,000 files each 64th append took 7.8 s.
-- [REQ-02] When the transaction decides on automatic compaction, it shall count only manifests below 8 MiB.
+- [REQ-02] When the transaction decides on automatic compaction, it shall not count manifests of 8 MiB or more.
 - [REQ-03] When `compact_manifests()` is called, the transaction shall rewrite all manifests.
 - [REQ-04] When compaction leaves a manifest untouched, the snapshot shall keep naming that manifest.
 - [REQ-05] When automatic compaction runs, the transaction shall merge only neighbouring manifests, so that a scan keeps the order of the rows.

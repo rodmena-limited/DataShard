@@ -279,8 +279,8 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
     def compact_manifests(self) -> bool:
         """Rewrite the active manifests into one. Returns True when a compaction
         snapshot was committed, False when there was nothing to compact. Commits
-        also compact automatically once the manifest count reaches the
-        datashard.manifest.compaction-threshold property (default 64)."""
+        also merge neighbouring manifests below 8 MiB once about as many as the
+        datashard.manifest.compaction-threshold property (default 64) can go."""
         with self.new_transaction() as tx:
             tx.compact_manifests()
             tx.commit()

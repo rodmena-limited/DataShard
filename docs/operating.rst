@@ -92,6 +92,10 @@ manifest compaction into the *same* commit, so the manifest chain collapses too.
 returns how many snapshots were **removed from the metadata**; it deletes no files and
 frees no bytes.
 
+Appends also merge manifests, but only neighbouring ones below 8 MiB. That keeps the rows in
+order. If large and small commits alternate on a table, its manifest list grows until the next
+``expire_snapshots()`` or ``compact_manifests()``.
+
 :meth:`~datashard.Table.garbage_collect` is what frees bytes. Two things about it
 surprise people:
 

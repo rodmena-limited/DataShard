@@ -87,8 +87,7 @@ def test_automatic_compaction_keeps_the_order_of_the_rows(tmp_path, monkeypatch)
     assert sizes[2] == max(sizes) > sizes[3]
     monkeypatch.setattr(transaction_commit, "SMALL_MANIFEST_BYTES", sizes[2])
     table.set_properties({"datashard.manifest.compaction-threshold": "4"})
-    table.append_records([{"id": 11}])
-    assert [m.existing_data_files_count for m in _manifests(table)] == [0] * 6
-    table.append_records([{"id": 12}])
-    assert [m.existing_data_files_count for m in _manifests(table)] == [2, 0, 3, 0]
-    assert [r["id"] for r in load_table(table.table_path).scan()] == list(range(1, 13))
+    for i, merged in ((11, [0] * 6), (12, [2, 0, 3, 0])):
+        table.append_records([{"id": i}])
+        assert [r["id"] for r in load_table(table.table_path).scan()] == list(range(1, i + 1))
+        assert [m.existing_data_files_count for m in _manifests(table)] == merged
