@@ -91,7 +91,7 @@ jobs:
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
       - name: contention
-        run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=60 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
+        run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=10 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
 
   interrupts:
     name: "An interrupt at every third instruction of a commit"

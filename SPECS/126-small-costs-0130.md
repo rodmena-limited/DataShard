@@ -18,6 +18,9 @@
 - [REQ-07] If a partition value makes a directory name longer than 200 bytes, then datashard shall shorten the name with a hash.
   - Why: the append failed with `File name too long`.
 - [REQ-08] If a file fits with no other file below 1 GiB, then `rewrite_data_files` shall leave that file unchanged.
+- [REQ-09] When `table.sql` returns a query result, `table.sql` shall fetch the result from DuckDB without a second copy of the rows.
+  - Why: DuckDB warns that an Arrow result of `execute` copies the rows again.
+- [REQ-10] If a statement has no result, then `table.sql` shall return an empty table.
 
 ## SYNTHESIS
 
@@ -33,3 +36,5 @@ Solution domain: cost of hot paths; concept: remove work that protects nothing, 
 - [ ] REQ-06: not verified yet
 - [ ] REQ-07: not verified yet
 - [ ] REQ-08: not verified yet
+- [ ] REQ-09: not verified yet
+- [ ] REQ-10: not verified yet

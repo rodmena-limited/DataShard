@@ -42,6 +42,8 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
   so this is skipped now.
 - **`rewrite_data_files()` could need many times the size of its input files in memory (#126).** It now
   merges at most 1 GiB of decoded data at a time.
+- **`Table.sql()` held its result in memory twice (#126).** It now takes the result from DuckDB without
+  the extra copy.
 - **An append failed when a partition value was too long for a directory name (#126).** Such names are
   now cut and end in a hash. The value in the metadata is complete.
 
