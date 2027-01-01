@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
-from .commit_revert import _RevertMixin
+from .commit_revert import STALL_SECONDS, _RevertMixin
 from .elapsed import Stopwatch
 from .exceptions import AmbiguousCommitError, ConcurrentModificationException
 from .logging_config import get_logger
@@ -34,9 +34,7 @@ COMMITTED = "committed"
 LOST = "lost"
 
 MAX_CREATE_ATTEMPTS = 3
-# Garbage collection needs at least this long to delete a version that another writer
-# committed. After a shorter attempt, a create that succeeded was the first one.
-STALL_SECONDS = 300.0
+MAX_LISTING_ATTEMPTS = 3
 
 _REPORTED = {
     PREPARING: "not_committed",
@@ -82,10 +80,9 @@ class _Attempt(_RevertMixin):
         self.advance_hint = advance_hint
         self.path = self.path_of(version)
         self.content = manager.encode_metadata(metadata)
-        # Path and content of the version that reverts this one, and the changes of this one
-        # that it keeps. Set before it is created.
-        self.undone: Optional[Tuple[str, bytes]] = None
+        self.undone: Optional[Tuple[int, bytes]] = None
         self.kept_changes: List[str] = []
+        self.reverting: Optional[Stopwatch] = None
 
     def path_of(self, version: int) -> str:
         return f"{self.manager.metadata_path}/{metadata_file_name(version)}"
@@ -222,15 +219,19 @@ class _Attempt(_RevertMixin):
         self.outcome.state = COMMITTED
 
     def newest_version(self) -> int:
-        try:
-            return self.manager._newest_version_after(self.version)
-        except FileNotFoundError:
-            return self.version
-        except Exception as e:
-            raise AmbiguousCommitError(
-                f"The versions of the table cannot be listed, which would show whether version {self.version} "
-                f"is a commit: {e}"
-            ) from e
+        error: Optional[Exception] = None
+        for attempt in range(1, MAX_LISTING_ATTEMPTS + 1):
+            try:
+                return self.manager._newest_version_after(self.version)
+            except FileNotFoundError:
+                return self.version
+            except Exception as e:  # noqa: BLE001 - raised below if it stays
+                error = e
+                time.sleep(0.2 * attempt)
+        raise AmbiguousCommitError(
+            f"The versions of the table cannot be listed, which would show whether version {self.version} "
+            f"is a commit: {error}"
+        ) from error
 
     def check_owner(self, head: int, late: bool) -> Optional["TableMetadata"]:
         """Ask the newer version `head` who committed this version. Returns the newest metadata,
@@ -253,7 +254,7 @@ class _Attempt(_RevertMixin):
             return None
         own = self.is_named_in(current)
         if own is False:
-            self.discard()
+            self.discard(self.version)
             raise self.lose(
                 f"Version {self.version} was committed by another writer and deleted since; "
                 f"the table is at version {head}"
@@ -314,11 +315,11 @@ class _Attempt(_RevertMixin):
                 return False
         return True
 
-    def discard(self) -> None:
+    def discard(self, version: int) -> None:
         try:
-            self.storage.delete_file(self.path)
+            self.storage.delete_file(self.path_of(version))
         except Exception as e:  # noqa: BLE001 - garbage collection deletes old versions too
-            logger.warning(f"Could not delete the superseded {self.path}: {e}")
+            logger.warning(f"Could not delete the superseded {self.path_of(version)}: {e}")
 
     def settle_after_interrupt(self) -> None:
         """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible."""
