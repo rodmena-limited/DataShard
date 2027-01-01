@@ -1,0 +1,303 @@
+"""
+Outcome of a commit attempt (#107).
+
+The exclusive create of v{N}.metadata.json is the commit point, and its answer can be
+lost. The metadata document holds a random snapshot id, so reading the version back
+shows whether the stored document is the one this attempt wrote.
+
+A process can also be suspended in an attempt, for hours. Other writers and garbage
+collection go on meanwhile, so an attempt that took long checks more before it reports
+a commit.
+"""
+
+import time
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Optional, Tuple
+
+from .elapsed import Stopwatch
+from .exceptions import AmbiguousCommitError, ConcurrentModificationException
+from .logging_config import get_logger
+from .storage_backend import CASConflictError
+from .version_hint import metadata_file_name, previous_versions_max
+
+if TYPE_CHECKING:
+    from .attempt_files import AttemptFiles
+    from .data_structures import TableMetadata
+    from .metadata_manager import MetadataManager
+
+logger = get_logger(__name__)
+
+PREPARING = "preparing"
+IN_DOUBT = "in_doubt"
+COMMITTED = "committed"
+LOST = "lost"
+
+MAX_CREATE_ATTEMPTS = 3
+# Garbage collection needs at least this long to delete a version that another writer
+# committed. After a shorter attempt, a create that succeeded was the first one.
+STALL_SECONDS = 300.0
+
+_REPORTED = {
+    PREPARING: "not_committed",
+    LOST: "not_committed",
+    IN_DOUBT: "unknown",
+    COMMITTED: "committed",
+}
+
+
+@dataclass
+class CommitOutcome:
+    """State of one commit attempt. Its files may be deleted only in PREPARING or LOST."""
+
+    state: str = PREPARING
+    files: Optional["AttemptFiles"] = None
+
+    @property
+    def reported(self) -> str:
+        """`committed`, `not_committed` or `unknown`, as attached to a raised exception."""
+        return _REPORTED[self.state]
+
+
+class _Attempt:
+    def __init__(
+        self,
+        manager: "MetadataManager",
+        version: int,
+        metadata: "TableMetadata",
+        base: "TableMetadata",
+        hint_state: Optional[Tuple[Optional[int], Optional[str]]],
+        started: Stopwatch,
+        outcome: CommitOutcome,
+        advance_hint: bool,
+    ):
+        self.manager = manager
+        self.storage = manager.storage
+        self.version = version
+        self.metadata = metadata
+        self.base = base
+        self.hint_state = hint_state
+        self.started = started
+        self.outcome = outcome
+        self.advance_hint = advance_hint
+        self.path = self.path_of(version)
+        self.content = manager.encode_metadata(metadata)
+
+    def path_of(self, version: int) -> str:
+        return f"{self.manager.metadata_path}/{metadata_file_name(version)}"
+
+    def lose(self, reason: str) -> ConcurrentModificationException:
+        self.outcome.state = LOST
+        return ConcurrentModificationException(reason)
+
+    def create(self) -> None:
+        """Store the document, or find out who did. Returns only when it is stored."""
+        from .s3_consistency import is_permanent_s3_error
+
+        for attempt in range(1, MAX_CREATE_ATTEMPTS + 1):
+            error: Exception
+            try:
+                self.storage.create_exclusive(self.path, self.content)
+                return
+            except Exception as e:  # noqa: BLE001 - classified by what is stored
+                error = e
+            conflict = isinstance(error, CASConflictError)
+            stored = self.read_back(error)
+            if stored == self.content:
+                if self.storage.atomic_write_failures and not conflict:
+                    raise AmbiguousCommitError(
+                        f"Version {self.version} is stored, but the storage failed to make it durable: {error}"
+                    ) from error
+                logger.warning(
+                    f"{self.manager.table_path}: version {self.version} is stored although its write "
+                    f"reported {type(error).__name__}; the commit is complete"
+                )
+                return
+            if stored is not None:
+                raise self.lose(f"Version {self.version} was committed by another writer") from error
+            if self.storage.atomic_write_failures or (attempt == 1 and is_permanent_s3_error(error)):
+                if conflict:
+                    raise self.lose(f"Version {self.version} is being written by another writer") from error
+                self.outcome.state = LOST
+                raise error
+            time.sleep(0.2 * attempt)
+        raise AmbiguousCommitError(
+            f"Version {self.version} is not stored after {MAX_CREATE_ATTEMPTS} writes that failed "
+            f"({type(error).__name__}: {error}); a delayed write can still store it"
+        ) from error
+
+    def read_back(self, cause: BaseException) -> Optional[bytes]:
+        try:
+            return self.storage.read_file(self.path)
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            raise AmbiguousCommitError(
+                f"The write of version {self.version} failed ({type(cause).__name__}: {cause}) and the "
+                f"version cannot be read back: {e}"
+            ) from e
+
+    def settle(self) -> None:
+        """Decide whether the stored document is a commit. Returns only if it is.
+
+        The create also succeeds when garbage collection has deleted a version that another
+        writer committed under this number, or files that this document names. Both need a
+        long attempt.
+        """
+        files = self.outcome.files
+        late = self.started.seconds() > STALL_SECONDS
+        unprotected = files is not None and files.need_protection()
+        if late or unprotected:
+            head = self.newest_version()
+            if head > self.version:
+                self.check_owner(head, late)
+            elif files is not None and unprotected and not files.are_complete():
+                self.revert()
+        if self.advance_hint:
+            hinted = self.manager._advance_hint(self.version, known=self.hint_state)
+            if hinted is not None and hinted > self.version:
+                self.check_owner(hinted, late)
+        self.outcome.state = COMMITTED
+
+    def newest_version(self) -> int:
+        try:
+            return self.manager._newest_version_after(self.version)
+        except FileNotFoundError:
+            return self.version
+        except Exception as e:
+            raise AmbiguousCommitError(
+                f"Version {self.version} was stored after a long pause and the versions of the table "
+                f"cannot be listed: {e}"
+            ) from e
+
+    def check_owner(self, head: int, late: bool) -> None:
+        """Ask the newer version `head` who committed this version.
+
+        Without an answer it was this attempt, as long as garbage collection cannot have
+        deleted a version with this number: in a short attempt, and while the version is
+        among the previous ones that the table keeps.
+        """
+        kept = previous_versions_max(self.metadata.properties)
+        try:
+            current, head = self.manager._read_version_or_newer(head, metadata_file_name(head))
+        except Exception as e:
+            if not late and head - self.version <= kept:
+                return
+            raise AmbiguousCommitError(
+                f"Version {self.version} was stored when the table was at version {head}, which cannot be read: {e}"
+            ) from e
+        own = self.is_named_in(current)
+        if own is False:
+            self.discard()
+            raise self.lose(
+                f"Version {self.version} was committed by another writer and deleted since; "
+                f"the table is at version {head}"
+            )
+        kept = min(kept, previous_versions_max(current.properties))
+        if own is None and (late or head - self.version > kept):
+            raise AmbiguousCommitError(
+                f"Version {self.version} was stored when the table was at version {head}, and version {head} "
+                f"does not show who committed it"
+            )
+
+    def is_named_in(self, current: "TableMetadata") -> Optional[bool]:
+        """Whether `current` was built on this document. None if it does not show that."""
+        if current.table_uuid != self.metadata.table_uuid:
+            return False
+        if self.base is self.metadata:
+            return True
+        known = {s.snapshot_id for s in self.base.snapshots}
+        own = next((s for s in self.metadata.snapshots if s.snapshot_id not in known), None)
+        if own is not None:
+            if any(s.snapshot_id == own.snapshot_id for s in current.snapshots):
+                return True
+            if any(s.sequence_number == own.sequence_number for s in current.snapshots):
+                return False
+        name = metadata_file_name(self.version)
+        for entry in current.metadata_log:
+            if str(entry.get("metadata-file", "")).rsplit("/", 1)[-1] == name:
+                return bool(entry.get("timestamp-ms") == self.metadata.last_updated_ms)
+        return None
+
+    def discard(self) -> None:
+        try:
+            self.storage.delete_file(self.path)
+        except Exception as e:  # noqa: BLE001 - garbage collection deletes old versions too
+            logger.warning(f"Could not delete the superseded {self.path}: {e}")
+
+    def revert(self) -> None:
+        """Put the base on top of this version, whose files are gone, and lose the attempt.
+
+        Deleting the version instead could leave a version hint that names nothing.
+        """
+        undone = deepcopy(self.base)
+        undone.last_sequence_number = max(self.base.last_sequence_number, self.metadata.last_sequence_number)
+        undone.last_updated_ms = max(self.storage.now_ms(), self.metadata.last_updated_ms + 1)
+        undone.metadata_log = list(self.metadata.metadata_log)
+        self.manager._append_metadata_log(undone, self.metadata, metadata_file_name(self.version))
+        try:
+            self.storage.create_exclusive(self.path_of(self.version + 1), self.manager.encode_metadata(undone))
+        except Exception as e:
+            raise AmbiguousCommitError(
+                f"Version {self.version} was stored after a long pause, garbage collection has deleted files "
+                f"that it names, and it could not be reverted: {e}"
+            ) from e
+        self.manager._advance_hint(self.version + 1)
+        raise self.lose(
+            f"Garbage collection deleted files of version {self.version} during a long pause; version "
+            f"{self.version + 1} reverts it"
+        )
+
+    def settle_after_interrupt(self) -> None:
+        """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible."""
+        try:
+            try:
+                stored = self.storage.read_file(self.path)
+            except FileNotFoundError:
+                if self.storage.atomic_write_failures:
+                    self.outcome.state = LOST
+                return
+            if stored != self.content:
+                self.outcome.state = LOST
+                return
+            self.settle()
+        except ConcurrentModificationException as e:
+            logger.warning(f"The interrupted commit did not happen: {e}")
+        except BaseException as e:  # noqa: BLE001 - the interrupt is raised by the caller
+            logger.warning(f"The outcome of version {self.version} is unknown after an interrupt: {e!r}")
+
+
+def publish_version(
+    manager: "MetadataManager",
+    version: int,
+    metadata: "TableMetadata",
+    base: "TableMetadata",
+    hint_state: Optional[Tuple[Optional[int], Optional[str]]],
+    started: Stopwatch,
+    outcome: CommitOutcome,
+    advance_hint: bool = True,
+) -> None:
+    """Create version `version`, advance the hint and settle `outcome`.
+
+    Args:
+        hint_state: the hint's (version, etag) the base was read from.
+        started: started before that hint was read.
+        advance_hint: False leaves the hint to the caller.
+
+    Raises:
+        ConcurrentModificationException: another writer owns the version; `outcome` is LOST.
+        AmbiguousCommitError: the outcome could not be determined; `outcome` is IN_DOUBT.
+    """
+    attempt = _Attempt(manager, version, metadata, base, hint_state, started, outcome, advance_hint)
+    try:
+        if outcome.files is not None and outcome.files.need_protection():
+            outcome.files.protect_again()
+        outcome.state = IN_DOUBT
+        attempt.create()
+        attempt.settle()
+    except (ConcurrentModificationException, AmbiguousCommitError):
+        raise
+    except BaseException:
+        if outcome.state == IN_DOUBT:
+            attempt.settle_after_interrupt()
+        raise

@@ -3,15 +3,15 @@ Append half of Transaction: schema resolution and the append_* / queue methods
 (mixed into Transaction; split out of transaction.py for the 500-line file cap, #71).
 """
 
-import json
 import uuid
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, cast
 
 from .data_structures import DataFile, FileFormat, Schema, TableMetadata
 from .file_manager import FileManager
 from .logging_config import get_logger
 from .metadata_manager import MetadataManager
+from .schema_adoption import schema_signature
 from .uuid_columns import normalise_records as normalise_uuid_records
 
 if TYPE_CHECKING:
@@ -29,8 +29,6 @@ class _AppendMixin:
 
     metadata_manager: MetadataManager
     file_manager: FileManager
-    _operations: List[Dict[str, Any]]
-    _written_files: List[str]
     _schema_cache: Optional[Schema]
     _schema_cache_set: bool
     _base_metadata_cache: Optional[TableMetadata]
@@ -38,11 +36,15 @@ class _AppendMixin:
 
     if TYPE_CHECKING:  # provided by Transaction
 
-        def is_active(self) -> bool: ...
+        def _require_open(self) -> None: ...
+
+        def _queue(self, operation: Dict[str, Any]) -> "Transaction": ...
 
         def _register_inflight(self, file_path: str) -> None: ...
 
-        def _register_inflight_many(self, file_paths: List[str], caller_supplied: bool = False) -> None: ...
+        def _register_inflight_many(self, file_paths: Iterable[str]) -> None: ...
+
+        def _claim_files(self, file_paths: Iterable[str]) -> None: ...
 
     def append_files(self, files: List[DataFile]) -> "Transaction":
         """Queue pre-built data files to append to the table.
@@ -63,27 +65,24 @@ class _AppendMixin:
         existence and schema are known, so the HEAD and footer reads are skipped
         (#67). Caller-provided files get both checks.
         """
-        if not self.is_active():
-            raise RuntimeError("Transaction is not active")
+        self._require_open()
 
         # Validate that the files exist in the file system
         # This is a critical check in production systems
         table_schema = self._resolve_table_schema() if validate_schema else None
-        if not trusted:
+        # Caller-provided files are unreachable until commit, exactly like the files
+        # append_data writes: protect them from GC for the transaction's lifetime (#57).
+        # They can also be old enough for a collection that is running now (#109).
+        if trusted:
+            self._register_inflight_many([data_file.file_path for data_file in files])
+        else:
             files = [self._with_canonical_path(data_file) for data_file in files]
-        for data_file in files:
-            if not trusted and not self.file_manager.validate_file_exists(data_file.file_path):
-                raise FileNotFoundError(f"Data file does not exist: {data_file.file_path}")
-            if table_schema is not None:
+            self._claim_files([data_file.file_path for data_file in files])
+        if table_schema is not None:
+            for data_file in files:
                 self._validate_file_schema(data_file, table_schema)
-            # Caller-provided files are unreachable until commit, exactly like the
-            # files append_data writes: protect them from GC for the transaction's
-            # lifetime (#57). Idempotent per path.
-            self._register_inflight_many([data_file.file_path], caller_supplied=not trusted)
 
-        self._operations.append({"type": "append_files", "files": files})
-
-        return cast("Transaction", self)
+        return self._queue({"type": "append_files", "files": files})
 
     def _with_canonical_path(self, data_file: DataFile) -> DataFile:
         """`data_file` under the one path its file is listed under (#102).
@@ -163,8 +162,7 @@ class _AppendMixin:
 
         if not isinstance(df, pd.DataFrame):
             raise ValueError("Expected a pandas DataFrame")
-        if not self.is_active():
-            raise RuntimeError("Transaction is not active")
+        self._require_open()
         if len(df) == 0:
             logger.warning("append_pandas: empty DataFrame - nothing queued (no data file, no snapshot)")
             return cast("Transaction", self)
@@ -203,8 +201,7 @@ class _AppendMixin:
 
         if not isinstance(table, pa.Table):
             raise ValueError("Expected a pyarrow.Table")
-        if not self.is_active():
-            raise RuntimeError("Transaction is not active")
+        self._require_open()
         if table.num_rows == 0:
             logger.warning("append_arrow: empty table - nothing queued (no data file, no snapshot)")
             return cast("Transaction", self)
@@ -253,16 +250,6 @@ class _AppendMixin:
         self._schema_cache, self._schema_cache_set = result, True
         return result
 
-    @staticmethod
-    def _schema_signature(schema: Schema) -> Set[Any]:
-        """Comparable signature of a schema's fields (name, type, required)."""
-        sig = set()
-        for f in schema.fields:
-            f_type = f.get("type")
-            type_key = json.dumps(f_type, sort_keys=True) if isinstance(f_type, (dict, list)) else f_type
-            sig.add((f.get("name"), type_key, bool(f.get("required", False))))
-        return sig
-
     def _validate_schema_against_table(self, schema: Schema) -> Optional[Schema]:
         """Reject appends whose schema diverges from the table's persisted schema.
 
@@ -278,7 +265,7 @@ class _AppendMixin:
         table_schema = self._resolve_table_schema()
         if table_schema is None:
             return None  # No persisted schema (legacy table): nothing to enforce
-        if self._schema_signature(schema) != self._schema_signature(table_schema):
+        if schema_signature(schema) != schema_signature(table_schema):
             raise ValueError(
                 "Provided schema does not match the table's persisted schema. "
                 "Appending with a divergent schema would make table scans fail. "
@@ -299,8 +286,7 @@ class _AppendMixin:
         zero-column files. Files are written in the TABLE's field order (#62).
         An empty record list queues nothing - no empty data file, no snapshot (#69).
         """
-        if not self.is_active():
-            raise RuntimeError("Transaction is not active")
+        self._require_open()
         if not records:
             logger.warning("append_data: no records - nothing queued (no data file, no snapshot)")
             return cast("Transaction", self)
@@ -356,6 +342,12 @@ class _AppendMixin:
             return resolved
         persisted = self._validate_schema_against_table(schema)
         if persisted is None:
+            adopted = self._adopted_schema
+            if adopted is not None and schema_signature(adopted, ids=True) != schema_signature(schema, ids=True):
+                raise ValueError(
+                    "The table has no schema yet, and this transaction has already written rows with another "
+                    f"one: {adopted.fields}; now given: {schema.fields}. Use one schema in the transaction."
+                )
             # A table created without a schema adopts the first append's schema in
             # the same commit, so the metadata (and every foreign reader) knows its
             # columns instead of showing an empty struct (#84).
@@ -437,8 +429,7 @@ class _AppendMixin:
         )
 
     def _queue_written_file(self, file_path: str, data_file: DataFile) -> "Transaction":
-        """Track a file this transaction wrote and queue it (Iceberg-style '/data/...' path)."""
-        self._written_files.append(file_path)
+        """Queue a file this transaction wrote (Iceberg-style '/data/...' path)."""
         updated_data_file = DataFile(
             file_path="/" + file_path,
             file_format=data_file.file_format,

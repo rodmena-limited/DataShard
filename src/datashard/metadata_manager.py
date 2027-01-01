@@ -16,11 +16,13 @@ The hint is written afterwards with only-if-greater semantics and healed by read
 that find a newer version (version_hint.py).
 """
 
+import json
 import threading
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from .commit_outcome import CommitOutcome, publish_version
 from .data_structures import HistoryEntry, Snapshot, TableMetadata
+from .elapsed import Stopwatch
 from .exceptions import (
     AmbiguousCommitError,
     AmbiguousMetadataError,
@@ -29,10 +31,19 @@ from .exceptions import (
     SchemaMismatchError,
     TableExistsError,
 )
+from .fork_safety import reset_after_fork
 from .logging_config import get_logger
 from .metadata_serde import dict_to_metadata, is_legacy_document, metadata_to_dict
+from .table_lock import run_locked
 from .table_paths import location_uri
-from .version_hint import _METADATA_FILE_RE, _VersionHintMixin, metadata_file_name
+from .version_hint import (
+    _METADATA_FILE_RE,
+    DEFAULT_PREVIOUS_VERSIONS_MAX,
+    PREVIOUS_VERSIONS_MAX_PROPERTY,
+    _VersionHintMixin,
+    metadata_file_name,
+    previous_versions_max,
+)
 
 if TYPE_CHECKING:
     from .storage_backend import StorageBackend
@@ -57,10 +68,8 @@ class MetadataManager(_VersionHintMixin):
 
     HINT_PATH = "metadata/version-hint.text"
 
-    # Cap on retained metadata-log entries (Iceberg's property name). Superseded
-    # metadata files outside the log are reclaimed by garbage_collect() (#68).
-    PREVIOUS_VERSIONS_MAX_PROPERTY = "write.metadata.previous-versions-max"
-    DEFAULT_PREVIOUS_VERSIONS_MAX = 10
+    PREVIOUS_VERSIONS_MAX_PROPERTY = PREVIOUS_VERSIONS_MAX_PROPERTY
+    DEFAULT_PREVIOUS_VERSIONS_MAX = DEFAULT_PREVIOUS_VERSIONS_MAX
 
     # Every commit rewrites the WHOLE metadata document, and that document lists every
     # snapshot - so a table's total metadata bytes grow with the SQUARE of its commit
@@ -89,6 +98,10 @@ class MetadataManager(_VersionHintMixin):
         # only - correctness rests on the exclusive create of v{N}.metadata.json.
         self.lock_provider = self.storage.create_lock(".locks/metadata.lock", timeout=30.0)
         # Directories are created by initialize_table(), not here (#72).
+        reset_after_fork(self)
+
+    def _after_fork_in_child(self) -> None:
+        self._lock = threading.RLock()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -98,33 +111,31 @@ class MetadataManager(_VersionHintMixin):
         Raises:
             TableExistsError: the table already has metadata.
             LegacyLayoutError: a pre-0.10 table lives here (migrate it instead).
+            AmbiguousCommitError: the write failed and may still have been stored.
         """
-        from .storage_backend import CASConflictError
-
         with self._lock:
-            self.lock_provider.acquire()
-            try:
-                if self._current_version_info() is not None:  # raises LegacyLayoutError itself
-                    raise TableExistsError(
-                        f"Table at {self.table_path} is already initialized; refusing to overwrite its metadata"
-                    )
-                for directory in (self.metadata_path, "data"):
-                    self.storage.makedirs(directory, exist_ok=True)
+            return run_locked(self.lock_provider, lambda: self._initialize_locked(metadata))
 
-                metadata.location = self.location_uri
-                if metadata.current_snapshot_id is None:
-                    metadata.current_snapshot_id = -1
-                metadata.last_updated_ms = int(datetime.now().timestamp() * 1000)
-                try:
-                    self._write_metadata_file_exclusive(1, metadata)
-                except CASConflictError as e:
-                    raise TableExistsError(f"Table at {self.table_path} was concurrently initialized") from e
-                self._advance_hint(1)
-                self.current_version = 1
-                self.recorded_location = metadata.location
-                return metadata
-            finally:
-                self._release_lock_safely()
+    def _initialize_locked(self, metadata: TableMetadata) -> TableMetadata:
+        started = Stopwatch.start()
+        if self._current_version_info() is not None:  # raises LegacyLayoutError itself
+            raise TableExistsError(
+                f"Table at {self.table_path} is already initialized; refusing to overwrite its metadata"
+            )
+        for directory in (self.metadata_path, "data"):
+            self.storage.makedirs(directory, exist_ok=True)
+
+        metadata.location = self.location_uri
+        if metadata.current_snapshot_id is None:
+            metadata.current_snapshot_id = -1
+        metadata.last_updated_ms = self.storage.now_ms()
+        try:
+            publish_version(self, 1, metadata, metadata, (None, None), started, CommitOutcome())
+        except ConcurrentModificationException as e:
+            raise TableExistsError(f"Table at {self.table_path} was concurrently initialized") from e
+        self.current_version = 1
+        self.recorded_location = metadata.location
+        return metadata
 
     def refresh(self, probe: bool = True) -> Optional[TableMetadata]:
         """The current metadata, or None when no table exists here.
@@ -138,83 +149,97 @@ class MetadataManager(_VersionHintMixin):
             if info is None:
                 return None
             version, metadata_file = info
-            metadata = self._read_metadata_file(f"{self.metadata_path}/{metadata_file}")
-            self.current_version = version
+            metadata, self.current_version = self._read_version_or_newer(version, metadata_file)
             return metadata
 
+    def _read_version_or_newer(self, version: int, metadata_file: str) -> Tuple[TableMetadata, int]:
+        """The metadata of `version`, or of the newest version if its file is gone.
+
+        A reader that stalled can find the version it resolved already collected (#112).
+        """
+        for _ in range(5):
+            try:
+                return self._read_metadata_file(f"{self.metadata_path}/{metadata_file}"), version
+            except FileNotFoundError:
+                version = self._newest_version_after(version)
+                metadata_file = metadata_file_name(version)
+        return self._read_metadata_file(f"{self.metadata_path}/{metadata_file}"), version
+
     def commit(
-        self, base_metadata: TableMetadata, new_metadata: TableMetadata, relocate: bool = False
+        self,
+        base_metadata: TableMetadata,
+        new_metadata: TableMetadata,
+        relocate: bool = False,
+        outcome: Optional[CommitOutcome] = None,
     ) -> TableMetadata:
         """Commit `new_metadata` on top of `base_metadata` (optimistic concurrency).
 
         1. Lock (contention reducer), re-read the current version and validate the
            base against it - a stale base is a clean ConcurrentModificationException.
-        2. Write v{N+1}.metadata.json EXCLUSIVELY - the commit point. A conflict is a
-           clean loss (someone else committed N+1; nothing of ours is visible).
+        2. Write v{N+1}.metadata.json EXCLUSIVELY - the commit point. A refused or failed
+           write is settled by reading the version back (commit_outcome.py).
         3. Advance the hint (best effort, only-if-greater).
+
+        `outcome` tells the caller what happened when this method raises: files written
+        for the commit may be deleted only if it is not in doubt and not committed.
 
         Raises:
             ConcurrentModificationException: clean conflict - safe to retry.
-            AmbiguousCommitError: the exclusive write failed in a way that may still
-                have landed (S3 error after the PUT). Callers must NOT delete data
-                files; a retry could otherwise duplicate the commit.
+            AmbiguousCommitError: the write may still have landed. Callers must NOT delete
+                data files; a retry could otherwise duplicate the commit.
+            LockTimeoutError: the lock was not free in time; nothing was written.
         """
-        from .storage_backend import CASConflictError
-
+        settled = outcome if outcome is not None else CommitOutcome()
         with self._lock:
-            self.lock_provider.acquire()
-            try:
-                current, version, hint_state = self._read_current_for_commit()
-                if current is None or version is None:
-                    raise RuntimeError(f"Cannot commit: table {self.table_path} has no metadata")
-                if current.table_uuid != base_metadata.table_uuid:
-                    raise ValueError("Table UUID mismatch - concurrent modification detected")
-                if current.current_snapshot_id != base_metadata.current_snapshot_id:
-                    raise ConcurrentModificationException(
-                        f"Cannot commit metadata: concurrent modification detected. Expected "
-                        f"current_snapshot_id: {base_metadata.current_snapshot_id}, but found: "
-                        f"{current.current_snapshot_id}"
-                    )
-                if current.last_updated_ms != base_metadata.last_updated_ms:
-                    raise ConcurrentModificationException(
-                        f"Cannot commit metadata: concurrent modification detected. Expected "
-                        f"last_updated_ms: {base_metadata.last_updated_ms}, but found: {current.last_updated_ms}"
-                    )
+            return run_locked(
+                self.lock_provider, lambda: self._commit_locked(base_metadata, new_metadata, relocate, settled)
+            )
 
-                if not relocate:
-                    new_metadata.location = current.location  # writers never mix prefixes (#87)
-                new_metadata.last_updated_ms = int(datetime.now().timestamp() * 1000)
-                if new_metadata.last_updated_ms <= base_metadata.last_updated_ms:
-                    new_metadata.last_updated_ms = base_metadata.last_updated_ms + 1
-                next_version = version + 1
-                self._append_metadata_log(new_metadata, base_metadata, metadata_file_name(version))
+    def _commit_locked(
+        self, base_metadata: TableMetadata, new_metadata: TableMetadata, relocate: bool, outcome: CommitOutcome
+    ) -> TableMetadata:
+        started = Stopwatch.start()
+        current, version, hint_state = self._read_current_for_commit()
+        if current is None or version is None:
+            raise RuntimeError(f"Cannot commit: table {self.table_path} has no metadata")
+        if current.table_uuid != base_metadata.table_uuid:
+            raise ValueError("Table UUID mismatch - concurrent modification detected")
+        for field in ("current_snapshot_id", "last_updated_ms"):
+            expected, found = getattr(base_metadata, field), getattr(current, field)
+            if expected != found:
+                self._heal_after_conflict(version)
+                raise ConcurrentModificationException(
+                    f"Cannot commit metadata: concurrent modification detected. Expected "
+                    f"{field}: {expected}, but found: {found}"
+                )
 
-                try:
-                    self._write_metadata_file_exclusive(next_version, new_metadata)
-                except CASConflictError as e:
-                    # Either a concurrent committer took this version, or our hint
-                    # lagged behind a durable commit. Both are resolved the same
-                    # way: find the true latest version and move the hint there, so
-                    # the retry starts from it instead of looping on a stale hint.
-                    self.heal_hint(version)
-                    raise ConcurrentModificationException(
-                        f"Version {next_version} was committed by another writer; retrying"
-                    ) from e
-                except Exception as e:
-                    if self.storage.atomic_write_failures:
-                        raise  # guaranteed not visible: clean failure
-                    raise AmbiguousCommitError(
-                        f"Metadata write for version {next_version} failed ambiguously: {e}"
-                    ) from e
-
-                # ---- commit point passed: only best-effort work below ----
-                self._advance_hint(next_version, known=hint_state)
-                self.current_version = next_version
-                return new_metadata
-            finally:
-                self._release_lock_safely()
+        if not relocate:
+            new_metadata.location = current.location  # writers never mix prefixes (#87)
+        new_metadata.last_updated_ms = self.storage.now_ms()
+        if new_metadata.last_updated_ms <= base_metadata.last_updated_ms:
+            new_metadata.last_updated_ms = base_metadata.last_updated_ms + 1
+        next_version = version + 1
+        self._append_metadata_log(new_metadata, base_metadata, metadata_file_name(version))
+        try:
+            publish_version(self, next_version, new_metadata, base_metadata, hint_state, started, outcome)
+        except ConcurrentModificationException:
+            self._heal_after_conflict(version)
+            raise
+        self.current_version = next_version
+        return new_metadata
 
     # ------------------------------------------------------------ helpers
+
+    def _heal_after_conflict(self, version: int) -> None:
+        """Move the hint to the latest version, so that a retry starts from it.
+
+        A conflict means that another writer has committed, or that the hint lags behind a
+        durable commit. A retry with a stale hint would meet the same conflict again.
+        """
+        try:
+            self.heal_hint(version)
+        except Exception as e:  # noqa: BLE001 - the conflict is what the caller handles
+            logger.warning(f"Could not look for versions after {version}: {e}")
 
     def _append_metadata_log(
         self, new_metadata: TableMetadata, base_metadata: TableMetadata, previous_metadata_file: str
@@ -227,12 +252,7 @@ class MetadataManager(_VersionHintMixin):
             new_metadata.metadata_log = log
             return
         log.append({"timestamp-ms": base_metadata.last_updated_ms, "metadata-file": entry_path})
-        raw_max = new_metadata.properties.get(self.PREVIOUS_VERSIONS_MAX_PROPERTY)
-        try:
-            max_entries = int(raw_max) if raw_max is not None else self.DEFAULT_PREVIOUS_VERSIONS_MAX
-        except (TypeError, ValueError):
-            logger.warning(f"Ignoring invalid {self.PREVIOUS_VERSIONS_MAX_PROPERTY}={raw_max!r} (not an integer)")
-            max_entries = self.DEFAULT_PREVIOUS_VERSIONS_MAX
+        max_entries = previous_versions_max(new_metadata.properties)
         if max_entries >= 1 and len(log) > max_entries:
             log = log[-max_entries:]
         new_metadata.metadata_log = log
@@ -267,14 +287,8 @@ class MetadataManager(_VersionHintMixin):
             hint_state = None  # the hint was rewritten while resolving; do not reuse it
         else:
             version, metadata_file = hinted, metadata_file_name(hinted)
-        return self._read_metadata_file(f"{self.metadata_path}/{metadata_file}"), version, hint_state
-
-    def _release_lock_safely(self) -> None:
-        """Release the distributed lock without ever raising."""
-        try:
-            self.lock_provider.release()
-        except Exception as e:
-            logger.warning(f"Failed to release metadata lock (will self-heal by lease expiry): {e}")
+        metadata, version = self._read_version_or_newer(version, metadata_file)
+        return metadata, version, hint_state
 
     # ------------------------------------------------------------ snapshots
 
@@ -300,12 +314,11 @@ class MetadataManager(_VersionHintMixin):
 
     # ------------------------------------------------------------ file I/O
 
-    def _write_metadata_file_exclusive(self, version: int, metadata: TableMetadata) -> None:
-        import json
-
+    def encode_metadata(self, metadata: TableMetadata) -> bytes:
+        """The bytes of a metadata version, with the size warning that belongs to them."""
         content = json.dumps(self._metadata_to_dict(metadata), indent=2).encode("utf-8")
         self._warn_if_metadata_is_expensive(content, metadata)
-        self.storage.create_exclusive(f"{self.metadata_path}/{metadata_file_name(version)}", content)
+        return content
 
     def _warn_if_metadata_is_expensive(self, content: bytes, metadata: TableMetadata) -> None:
         """Say out loud what a large metadata document costs, and how to stop paying it.

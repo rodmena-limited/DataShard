@@ -1,0 +1,51 @@
+# #112: [0.12.0] Local commit gaps: no hard links, new directories, hint moving backwards
+
+- Ticket: issuedb #112
+- Status: in-progress
+
+## EARS SPEC
+
+- [REQ-01] While a filesystem has no hard links, the local backend shall publish a version by `os.replace` onto an empty placeholder.
+  - Why: a full disk left a partial version file and an unreadable table.
+- [REQ-02] When a version file is empty, the version resolver shall treat that version as not committed.
+- [REQ-03] If an empty placeholder is older than 60 seconds, then the lock holder shall replace the placeholder.
+- [REQ-04] If an empty placeholder is younger than 60 seconds, then the committer shall report a conflict.
+- [REQ-05] When the local backend creates a directory, the local backend shall fsync the parent directory.
+- [REQ-06] When a reader finds a lagging hint on local storage, the reader shall write the hint only while it holds the table lock.
+  - Why: a reader that stalled for an hour moved the hint back to a deleted version.
+- [REQ-07] If the table lock is not free at once, then the reader shall leave the hint unchanged and return the newest version.
+- [REQ-08] If the hinted version is missing and a newer version exists, then the version resolver shall return the newest version.
+- [REQ-09] If the hinted version is missing and no newer version exists, then the version resolver shall raise an error.
+  - Why: an older version would hide committed rows.
+
+## SYNTHESIS
+
+### Technical Problems
+
+1. Publication has to be atomic without `link` (REQ-01 to REQ-04).
+2. A directory entry is durable only after the parent is synced (REQ-05).
+3. Two writers of one pointer need an order (REQ-06 to REQ-09).
+
+### Solution Domains
+
+1. Reserve, then publish: `O_EXCL` reserves the name and `rename` publishes the complete content.
+2. POSIX durability of directory entries.
+3. Monotonic register guarded by a lock.
+
+### Alternatives
+
+- [CHOSEN: placeholder and `os.replace`] portable to FreeBSD and FUSE mounts.
+- [REJECTED: `renameat2(RENAME_NOREPLACE)`] Linux only.
+- [REJECTED: write into the exclusive file] a crash leaves a partial version (REQ-01).
+
+## VERIFICATION
+
+- [ ] REQ-01: not verified yet
+- [ ] REQ-02: not verified yet
+- [ ] REQ-03: not verified yet
+- [ ] REQ-04: not verified yet
+- [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet
+- [ ] REQ-08: not verified yet
+- [ ] REQ-09: not verified yet

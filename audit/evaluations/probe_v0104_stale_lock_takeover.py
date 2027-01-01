@@ -66,7 +66,7 @@ try:
     refused, msg = False, "the rival ACQUIRED a lock that is being renewed - two writers hold it"
 except TimeoutError as e:
     refused, msg = True, str(e)
-still_ours = s3.get_object(Bucket=bucket, Key=KEY)["Body"].read() == holder.lock_id.encode()
+still_ours = s3.get_object(Bucket=bucket, Key=KEY)["Body"].read().split(b":")[0] == holder.lock_id.encode()
 H.report(
     "a-lock-that-is-still-being-renewed-is-not-stolen",
     refused and still_ours,

@@ -31,6 +31,10 @@ class AmbiguousMetadataError(Exception):
     pass
 
 
+class LockTimeoutError(TimeoutError):
+    """Raised when a lock was not acquired in time. Nothing was written (#108)."""
+
+
 class AmbiguousCommitError(Exception):
     """Raised when the commit-point write failed in a way that may still have
     become visible (e.g. an S3 PUT that errored client-side after possibly
@@ -44,8 +48,6 @@ class AmbiguousCommitError(Exception):
     pass
 
 
-
-
 class LegacyLayoutError(Exception):
     """Raised when a table still uses the pre-0.10 datashard layout. Run
     'datashard migrate <table>' once; there is no downgrade afterwards (#86, #89)."""
@@ -55,3 +57,8 @@ class LegacyLayoutError(Exception):
 
 class GarbageCollectionAborted(RuntimeError):
     """Raised when GC aborts because reachability could not be fully computed."""
+
+
+class GarbageCollectionConflict(RuntimeError):
+    """Raised before the commit point when garbage collection has announced that it deletes
+    a file of the transaction (#109). Nothing was committed."""

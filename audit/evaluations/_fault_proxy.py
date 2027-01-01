@@ -4,9 +4,15 @@
   None            forward the request and return the answer
   an int          answer with that status without forwarding
   "lose-answer"   forward the request, then close the connection without an answer
+
+`clock_offset` seconds are added to the `Date` and `Last-Modified` of each answer and to the
+times in a listing, so the server's clock can differ from the one of this host.
 """
 import http.client
+import re
 import threading
+from datetime import datetime, timedelta
+from email.utils import format_datetime, parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
@@ -18,6 +24,7 @@ class FaultProxy:
         self.upstream = urlparse(upstream)
         self.rule = lambda method, path: None
         self.injected = []
+        self.clock_offset = 0
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -57,7 +64,9 @@ class FaultProxy:
                     self.close_connection = True
                     return
                 length = answer.getheader("Content-Length") if self.command == "HEAD" else None
-                kept = [(k, v) for k, v in answer.getheaders() if k.lower() not in _HOP_HEADERS]
+                kept = [(k, proxy.shifted(k, v)) for k, v in answer.getheaders() if k.lower() not in _HOP_HEADERS]
+                if proxy.clock_offset and b"<LastModified>" in payload:
+                    payload = re.sub(rb"(?<=<LastModified>)[^<]+", proxy.shifted_listing, payload)
                 self._answer(answer.status, kept, payload, length)
 
             def _answer(self, status, headers, payload, length=None):
@@ -75,6 +84,16 @@ class FaultProxy:
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def shifted(self, header, value):
+        if not self.clock_offset or header.lower() not in ("date", "last-modified"):
+            return value
+        return format_datetime(parsedate_to_datetime(value) + timedelta(seconds=self.clock_offset), usegmt=True)
+
+    def shifted_listing(self, match):
+        then = datetime.fromisoformat(match.group().decode().replace("Z", "+00:00"))
+        then += timedelta(seconds=self.clock_offset)
+        return then.strftime("%Y-%m-%dT%H:%M:%S.000Z").encode()
 
     def close(self):
         self._server.shutdown()

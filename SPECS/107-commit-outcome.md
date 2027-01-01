@@ -1,0 +1,54 @@
+# #107: [0.12.0] A commit with a lost answer or an interrupt deletes its own files
+
+- Ticket: issuedb #107
+- Status: in-progress
+
+## EARS SPEC
+
+- [REQ-01] If the exclusive create is refused and the stored version holds this commit's bytes, then the transaction shall report success.
+  - Why: S3 stored the version, the answer was lost, the retry got 412, and datashard deleted the manifests of its own commit.
+- [REQ-02] If the exclusive create is refused and the stored version holds other bytes, then the transaction shall retry on a fresh base.
+- [REQ-03] If the create fails on S3 and the version is absent, then the metadata manager shall send the same PUT again, at most 3 times.
+- [REQ-04] If the stored version cannot be read after a failed create, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+- [REQ-05] If an exception or a signal arrives after the commit point, then the transaction shall keep the committed data files.
+  - Why: Ctrl-C deleted committed data in 3 of 40 runs.
+- [REQ-06] If an exception or a signal arrives before the commit point, then the transaction shall delete the files it wrote.
+- [REQ-07] If `commit` raises, then the exception shall carry `commit_outcome` with the value `committed`, `not_committed` or `unknown`.
+- [REQ-08] If the head is more than `previous-versions-max` versions past the created version, then the transaction shall decide the outcome from the head's snapshots.
+  - Why: A writer that stalled for over an hour recreated a version that garbage collection had removed, and reported success.
+- [REQ-09] If the head holds another snapshot with this commit's sequence number, then the transaction shall retry on a fresh base.
+- [REQ-10] If the head proves neither outcome, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+
+## SYNTHESIS
+
+### Technical Problems
+
+1. A write whose answer is lost has an unknown outcome (REQ-01, REQ-03, REQ-04).
+2. Cleanup depends on that outcome (REQ-05, REQ-06).
+3. A fixed version number is not unique once old versions are deleted (REQ-08 to REQ-10).
+
+### Solution Domains
+
+1. Idempotent request with read-back: the document carries a random snapshot id, so its bytes identify the writer.
+2. Explicit commit state machine: `preparing`, `in_doubt`, `committed`, `lost`.
+3. Fencing by history: the head's snapshot list shows which writer owns a sequence number.
+
+### Alternatives
+
+- [CHOSEN: read the version back and compare bytes] one extra read on the failure path only (REQ-01, REQ-02).
+- [REJECTED: treat every 412 as a loss] deletes committed data (REQ-01).
+- [REJECTED: treat every error as ambiguous] leaves orphans after each lost race (REQ-06).
+- [REJECTED: fence with the lock] the lock lease ends during a stall (REQ-08).
+
+## VERIFICATION
+
+- [ ] REQ-01: not verified yet
+- [ ] REQ-02: not verified yet
+- [ ] REQ-03: not verified yet
+- [ ] REQ-04: not verified yet
+- [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet
+- [ ] REQ-08: not verified yet
+- [ ] REQ-09: not verified yet
+- [ ] REQ-10: not verified yet

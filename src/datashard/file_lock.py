@@ -6,11 +6,15 @@ both local filesystem and network filesystems (NFS, etc.).
 """
 
 import errno
+import io
 import os
 import time
 from contextlib import contextmanager
 from typing import Any, Generator, Optional
 
+from .disk_utils import make_directories
+from .exceptions import LockTimeoutError
+from .fork_safety import detach_inherited, reset_after_fork
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -28,6 +32,10 @@ try:
     MSVCRT_AVAILABLE = True
 except ImportError:
     MSVCRT_AVAILABLE = False
+
+
+def _open_lock_file(path: str, flags: int) -> io.FileIO:
+    return io.FileIO(path, "r+b", opener=lambda name, _flags: os.open(name, flags, 0o666))
 
 
 class FileLock:
@@ -57,9 +65,23 @@ class FileLock:
         """
         self.lock_file = lock_file
         self.timeout = timeout
-        self._lock_fd: Optional[int] = None
+        # A file object, because its close() is idempotent: an interrupted release can run
+        # again without closing a descriptor number that is in use for something else.
+        self._file: Optional[io.FileIO] = None
         self._locked = False
         self._used_excl_fallback = False
+        # True while the file is open and `_file` may not be set yet.
+        self._opening = False
+        reset_after_fork(self)
+
+    def _after_fork_in_child(self) -> None:
+        """Close the inherited file without unlocking it: the lock belongs to the parent."""
+        file, self._file, self._locked = self._file, None, False
+        if file is not None:
+            file.close()
+        opening, self._opening = self._opening, False
+        if opening:
+            detach_inherited(self.lock_file)
 
     def is_held(self) -> bool:
         """Whether this instance currently holds the lock."""
@@ -76,17 +98,21 @@ class FileLock:
             True if lock acquired, False if non-blocking and lock unavailable.
 
         Raises:
-            TimeoutError: If the timeout expires while waiting for the lock.
+            LockTimeoutError: If the timeout expires while waiting for the lock.
         """
         # Ensure lock file directory exists
         lock_dir = os.path.dirname(self.lock_file)
         if lock_dir:
-            os.makedirs(lock_dir, exist_ok=True)
+            make_directories(lock_dir)
 
         deadline = time.monotonic() + self.timeout
 
         while True:
-            acquired = self._try_acquire_once()
+            self._opening = True
+            try:
+                acquired = self._try_acquire_once()
+            finally:
+                self._opening = False
             if acquired:
                 return True
 
@@ -94,7 +120,7 @@ class FileLock:
                 return False
 
             if time.monotonic() >= deadline:
-                raise TimeoutError(
+                raise LockTimeoutError(
                     f"Failed to acquire lock on {self.lock_file} within {self.timeout}s"
                 )
 
@@ -104,22 +130,26 @@ class FileLock:
         """Single non-blocking acquisition attempt."""
         if FCNTL_AVAILABLE or MSVCRT_AVAILABLE:
             try:
-                fd = os.open(self.lock_file, os.O_CREAT | os.O_RDWR)
+                file = _open_lock_file(self.lock_file, os.O_CREAT | os.O_RDWR)
             except (IOError, OSError):
                 return False
 
             try:
                 if FCNTL_AVAILABLE:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 else:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-                self._lock_fd = fd
-                self._locked = True
+                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
                 self._used_excl_fallback = False
+                self._file = file
+                self._locked = True
                 return True
             except (IOError, OSError):
-                os.close(fd)
+                file.close()
                 return False
+            except BaseException:
+                self._file = file
+                self.release()
+                raise
 
         # Fallback: O_CREAT|O_EXCL existence locking with stale-lock breaking.
         # Weaker than kernel locks (no automatic release on crash), but still
@@ -129,11 +159,11 @@ class FileLock:
     def _try_acquire_excl_fallback(self) -> bool:
         """Existence-based locking for platforms without fcntl/msvcrt."""
         try:
-            fd = os.open(self.lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode("utf-8"))
-            self._lock_fd = fd
-            self._locked = True
+            file = _open_lock_file(self.lock_file, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            file.write(str(os.getpid()).encode("utf-8"))
             self._used_excl_fallback = True
+            self._file = file
+            self._locked = True
             return True
         except (IOError, OSError) as e:
             if e.errno != errno.EEXIST:
@@ -162,29 +192,34 @@ class FileLock:
 
         In O_EXCL fallback mode the file's existence IS the lock, so there we
         do delete it.
+
+        Safe to call again after an interrupt. The explicit unlock matters when a forked
+        child still holds the same open file: closing it here would not release the lock.
         """
-        if not self._locked or self._lock_fd is None:
-            return
-
-        try:
-            if self._used_excl_fallback:
-                os.close(self._lock_fd)
-                try:
-                    os.unlink(self.lock_file)
-                except (IOError, OSError):
-                    pass
-            else:
-                if FCNTL_AVAILABLE:
-                    fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
-                elif MSVCRT_AVAILABLE:
-                    msvcrt.locking(self._lock_fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-                os.close(self._lock_fd)
-
-            self._lock_fd = None
+        file = self._file
+        if file is None:
             self._locked = False
-        except Exception:
-            # Best effort cleanup
-            pass
+            return
+        try:
+            if not file.closed:
+                if self._used_excl_fallback:
+                    try:
+                        os.unlink(self.lock_file)
+                    except (IOError, OSError):
+                        pass
+                elif FCNTL_AVAILABLE:
+                    fcntl.flock(file, fcntl.LOCK_UN)
+                elif MSVCRT_AVAILABLE:
+                    msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+                file.close()
+        except OSError as e:
+            logger.warning(f"Could not release the lock on {self.lock_file} cleanly: {e}")
+            try:
+                file.close()
+            except OSError:
+                pass
+        self._locked = False
+        self._file = None
 
     def __enter__(self) -> "FileLock":
         """Context manager entry."""
@@ -197,7 +232,7 @@ class FileLock:
 
     def __del__(self) -> None:
         """Ensure lock is released when object is garbage collected."""
-        if self._locked:
+        if getattr(self, "_file", None) is not None:
             self.release()
 
 

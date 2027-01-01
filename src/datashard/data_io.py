@@ -21,6 +21,7 @@ except ImportError:
     pd = None  # Define as None to avoid reference errors
 
 from .data_structures import FileFormat
+from .disk_utils import fsync_directory, make_directories
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -225,7 +226,7 @@ class DataFileWriter:
                 # For local filesystem, use temp file pattern for safety
                 temp_dir = os.path.dirname(self.file_path)
                 # Ensure the directory exists before creating temp file
-                os.makedirs(temp_dir, exist_ok=True)
+                make_directories(temp_dir)
                 self._temp_file = tempfile.NamedTemporaryFile(
                     delete=False, dir=temp_dir, suffix=".parquet"
                 )
@@ -315,19 +316,9 @@ class DataFileWriter:
                     # Atomic rename on both POSIX and Windows
                     os.replace(temp_name, self.file_path)
 
-                    # Sync directory to persist rename
-                    try:
-                        dir_path = os.path.dirname(self.file_path)
-                        dir_fd = os.open(dir_path, os.O_RDONLY)
-                        try:
-                            os.fsync(dir_fd)
-                        finally:
-                            os.close(dir_fd)
-                    except (OSError, AttributeError):
-                        # Directory fsync not supported - acceptable
-                        pass
+                    fsync_directory(os.path.dirname(self.file_path))
 
-                except Exception:
+                except BaseException:
                     # Clean up temp file if rename failed
                     try:
                         if os.path.exists(temp_name):

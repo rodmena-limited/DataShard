@@ -7,6 +7,7 @@ import threading
 from typing import Dict, List
 
 from .file_manager import FileManager
+from .fork_safety import reset_after_fork
 from .metadata_manager import MetadataManager
 from .snapshot_manager import SnapshotManager
 from .transaction import Transaction
@@ -26,6 +27,11 @@ class TransactionManager:
         self.file_manager = file_manager
         self._active_transactions: Dict[int, "Transaction"] = {}
         self._lock = threading.RLock()
+        reset_after_fork(self)
+
+    def _after_fork_in_child(self) -> None:
+        self._lock = threading.RLock()
+        self._active_transactions = {}
 
     def begin_transaction(self) -> Transaction:
         """Begin a new transaction"""

@@ -43,7 +43,7 @@ try:
     blocked = False
 except TimeoutError:
     blocked = True
-still_a = s3.get_object(Bucket=bucket, Key=key)["Body"].read() == a.lock_id.encode()
+still_a = s3.get_object(Bucket=bucket, Key=key)["Body"].read().split(b":")[0] == a.lock_id.encode()
 H.report(
     "cas-lock-is-not-taken-from-a-holder-that-is-still-renewing-it",
     blocked and still_a,

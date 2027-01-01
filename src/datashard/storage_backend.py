@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# Local files that are still being written. No other file of a table has such a name.
+TEMP_PREFIX = ".tmp."
+
 
 class StorageBackend(ABC):
     """Abstract base class for storage backends"""
@@ -65,6 +68,10 @@ class StorageBackend(ABC):
         """Write bytes to file"""
         pass
 
+    def write_control_file(self, path: str, content: bytes) -> None:
+        """Write a small file that must also fit when the storage is almost full."""
+        self.write_file(path, content)
+
     def write_files(self, items: List[Tuple[str, bytes]]) -> None:
         """Write several independent files; backends with latency per request do it
         concurrently (#80). Every write completes (or raises) before this returns.
@@ -87,19 +94,33 @@ class StorageBackend(ABC):
         """Check if file exists"""
         pass
 
+    def has_content(self, path: str) -> bool:
+        """Whether a complete file exists. A filesystem without hard links reserves the
+        name of a metadata version with an empty file before it publishes the content."""
+        return self.exists(path)
+
     @abstractmethod
     def list_files(self, prefix: str) -> List[str]:
         """List files with given prefix"""
         pass
+
+    def missing_files(self, paths: List[str]) -> List[str]:
+        """Those of `paths` that do not exist."""
+        return [path for path in paths if not self.exists(path)]
 
     @abstractmethod
     def delete_file(self, path: str) -> None:
         """Delete file"""
         pass
 
-    def delete_files(self, paths: List[str]) -> None:
-        """Delete several files; backends with a bulk primitive override this (#67)."""
+    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> None:
+        """Delete several files; backends with a bulk primitive override this (#67).
+
+        `guard` is called before every request or file. If it raises, nothing more is deleted.
+        """
         for path in paths:
+            if guard is not None:
+                guard()
             self.delete_file(path)
 
     @abstractmethod
@@ -136,13 +157,16 @@ class StorageBackend(ABC):
     def clock_ms(self) -> float:
         """The clock modification times are measured on, in ms since the epoch.
 
-        Age decisions must compare like with like: for local files that is this
-        host's clock; an object store reports ITS clock, which S3StorageBackend
-        reads from a response header. A GC host running fast once deleted a commit
-        that landed during the run because it compared its own clock with the
-        server's LastModified (#77).
+        Age decisions must compare like with like. A GC host running fast once deleted a
+        commit that landed during the run because it compared its own clock with the
+        server's LastModified (#77). Both backends override this with the storage's clock.
         """
         return time.time() * 1000
+
+    def now_ms(self) -> int:
+        """Time for new snapshots and metadata, in ms since the epoch. Backends that share a
+        server use its clock, so writers on several hosts agree (#115)."""
+        return int(time.time() * 1000)
 
     @abstractmethod
     def create_lock(self, path: str, timeout: float = 30.0) -> "LockProvider":

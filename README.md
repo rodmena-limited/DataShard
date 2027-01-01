@@ -87,9 +87,9 @@ with table.new_transaction() as tx:
 DataShard warns from 0.10.2 when a table's metadata document passes 1 MiB. Keep a
 long-running table small with `expire_snapshots(retain_last=N)` (shortens the history
 and collapses the manifest chain) followed by `garbage_collect()` (the step that
-actually frees bytes). Run `garbage_collect()` when no long scan is in progress: until
-0.12.0 it can delete files that a running reader still needs. Full cost model and a
-maintenance recipe:
+actually frees bytes). Since 0.12.0 the files of an expired snapshot stay for one more
+grace period (1 hour by default), because a running reader may still need them. Full cost
+model and a maintenance recipe:
 [docs: operating a table](https://datashard.readthedocs.io/en/latest/operating.html).
 
 ---
@@ -336,7 +336,7 @@ export DATASHARD_S3_PREFIX=optional/prefix/  # Optional: namespace within bucket
 ### Locking on S3
 
 Commits are serialised with an S3-native lock and the commit point itself is a
-conditional PUT (compare-and-swap on the version hint), so two writers can never
+conditional PUT that creates `metadata/v{N}.metadata.json`, so two writers can never
 both believe they committed. On start-up DataShard probes the endpoint once with a
 conditional PUT and uses that mode when the provider honours it - AWS S3, MinIO,
 OVH Object Storage and most others do. Leave `DATASHARD_S3_USE_CONDITIONAL_WRITES`
@@ -661,7 +661,11 @@ DataShard implements:
 - S3-native compare-and-swap locking as a contention reducer
 - Fail-closed garbage collection: nothing written after GC started, nothing an
   in-flight transaction marked, and nothing behind an unreadable manifest is ever
-  deleted; `garbage_collect()` also reclaims superseded metadata files
+  deleted. Files that left the table during the grace period are kept for running
+  readers. The collector announces each batch of deletes in `metadata/gc-intents/`, so a
+  writer that appends an existing file notices a delete that is under way
+- A commit that raises says in `commit_outcome` whether the rows are in the table
+  (`committed`, `not_committed` or `unknown`)
 - Maintenance API: `expire_snapshots(retain_last=...)` (shortens the metadata chain
   and folds manifest compaction into the same commit), `garbage_collect()` (the step
   that frees bytes; a file's age is its storage mtime), `compact_manifests()`

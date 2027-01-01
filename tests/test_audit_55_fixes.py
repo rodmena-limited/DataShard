@@ -18,7 +18,6 @@ import pyarrow.parquet as pq
 import pytest
 
 import datashard.disk_utils as disk_utils
-import datashard.metadata_manager as mm_module
 from datashard import (
     ConcurrentModificationException,
     CorruptDataError,
@@ -397,14 +396,8 @@ def test_decimal_and_timestamptz_round_trip_exactly(tmp_path):
 def test_same_millisecond_metadata_only_commits_conflict(tmp_path, monkeypatch):
     t = _table(tmp_path)
     t.append_records([{"id": 1}], SCHEMA)
-    frozen = datetime(2030, 1, 1, 12, 0, 0)
-
-    class FrozenDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return frozen
-
-    monkeypatch.setattr(mm_module, "datetime", FrozenDatetime)
+    frozen = int(datetime(2030, 1, 1, 12, 0, 0).timestamp() * 1000)
+    monkeypatch.setattr(t.storage, "now_ms", lambda: frozen)
     mm = t.metadata_manager
     base = mm.refresh()
     first = mm.refresh()
@@ -424,11 +417,11 @@ def test_lost_occ_attempt_removes_its_manifests(tmp_path):
     tx.append_data([{"id": 1}], SCHEMA)
     real_commit, state = tA.metadata_manager.commit, {"raced": False}
 
-    def racing_commit(base, new):
+    def racing_commit(base, new, **kwargs):
         if not state["raced"]:
             state["raced"] = True
             tB.append_records([{"id": 2}], SCHEMA)  # B wins the race
-        return real_commit(base, new)
+        return real_commit(base, new, **kwargs)
 
     tA.metadata_manager.commit = racing_commit
     assert tx.commit() is True

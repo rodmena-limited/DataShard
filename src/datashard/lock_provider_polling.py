@@ -8,7 +8,8 @@ import random
 import time
 from typing import Any
 
-from .lock_provider import S3LockProviderBase
+from .lock_provider_s3 import S3LockProviderBase
+from .s3_consistency import is_not_found_error
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class S3PollingLockProvider(S3LockProviderBase):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._write_started = 0.0
         logger.warning(
             "S3PollingLockProvider in use (DATASHARD_S3_USE_CONDITIONAL_WRITES=false): "
             "distributed locking is BEST EFFORT and cannot rule out two writers "
@@ -58,19 +60,22 @@ class S3PollingLockProvider(S3LockProviderBase):
 
         # Step 1: Check if lock file exists
         try:
-            self.s3.head_object(Bucket=self.bucket, Key=self.key)
-            # Lock exists, can't acquire
-            return False
+            content, _answer = self._read_lock()
         except botocore.exceptions.ClientError as e:
-            error_code = e.response.get('Error', {}).get('Code', '')
-            if error_code != '404':
-                # Unexpected error
-                raise e
+            if not is_not_found_error(e):
+                raise
             # Lock doesn't exist, proceed to acquire
+        else:
+            if self._owns(content):
+                logger.warning(f"The read-back of the S3 lock at {self.key} had failed; the lock is held")
+                self._lease_deadline = self._write_started + self.lease_seconds
+                return True
+            if not self._is_unreleased(content):
+                return False
 
         # Step 2: Write our lock ID. The lease is counted from BEFORE the write
         # (the conservative end of the window).
-        write_started = time.monotonic()
+        write_started = self._write_started = time.monotonic()
         self.s3.put_object(
             Bucket=self.bucket,
             Key=self.key,
@@ -87,19 +92,18 @@ class S3PollingLockProvider(S3LockProviderBase):
 
             if content == self.lock_id:
                 self._lease_deadline = write_started + self.lease_seconds
+                self._unreleased.clear()
                 return True
             else:
                 # Someone else won the race
                 logger.debug(f"Lost lock race at {self.key}: expected {self.lock_id}, got {content}")
                 return False
         except botocore.exceptions.ClientError as e:
-            error_code = e.response.get('Error', {}).get('Code', '')
-            if error_code == '404':
-                # Lock disappeared (someone deleted it), retry
-                return False
-            raise e
+            if is_not_found_error(e):
+                return False  # somebody deleted the lock; the caller tries again
+            raise
 
-    def _renew_once(self) -> None:
+    def _renew_once(self) -> bool:
         """Read-verify-then-write renewal (non-atomic; best this provider can do).
 
         Refuses to write once our own lease has lapsed: past that point another
@@ -116,7 +120,7 @@ class S3PollingLockProvider(S3LockProviderBase):
                 f"treating the lock as lost instead of resurrecting it."
             )
             self.is_locked = False
-            return
+            return True
 
         try:
             resp = self.s3.get_object(Bucket=self.bucket, Key=self.key)
@@ -125,7 +129,7 @@ class S3PollingLockProvider(S3LockProviderBase):
             if content != self.lock_id:
                 logger.warning(f"Lost S3 lock at {self.key} (content mismatch). Stopping heartbeat.")
                 self.is_locked = False
-                return
+                return True
 
             # Renew: Overwrite with same content to update LastModified
             write_started = time.monotonic()
@@ -133,7 +137,7 @@ class S3PollingLockProvider(S3LockProviderBase):
                 # The verification read itself took us past the lease.
                 logger.warning(f"S3 lock lease at {self.key} lapsed mid-renewal; giving up.")
                 self.is_locked = False
-                return
+                return True
             self.s3.put_object(
                 Bucket=self.bucket,
                 Key=self.key,
@@ -141,11 +145,13 @@ class S3PollingLockProvider(S3LockProviderBase):
             )
             self._lease_deadline = write_started + self.lease_seconds
             logger.debug(f"Renewed S3 lock at {self.key}")
+            return True
         except botocore.exceptions.ClientError as e:
             logger.warning(f"Failed to renew S3 lock: {e}")
             error_code = e.response.get('Error', {}).get('Code', '')
             if error_code in ('404', 'NoSuchKey'):
                 self.is_locked = False
+            return False
 
     def _check_and_break_expired_lock(self) -> bool:
         """Check if the lock file is older than lease_seconds. If so, delete it.
@@ -154,27 +160,21 @@ class S3PollingLockProvider(S3LockProviderBase):
         randomized pause narrows - but cannot close - the window in which the
         delete can hit a lock that was just renewed or re-acquired.
         """
-        from datetime import datetime, timezone
-
         import botocore.exceptions
 
         try:
             resp = self.s3.head_object(Bucket=self.bucket, Key=self.key)
-            last_modified_1 = resp['LastModified']
+            last_modified_1 = resp.get('LastModified')
             etag_1 = resp.get('ETag')
+            age = self._age(resp)
 
-            # S3 returns offset-aware datetime (usually UTC)
-            now = datetime.now(timezone.utc)
-
-            age = (now - last_modified_1).total_seconds()
-
-            if age > self.lease_seconds:
+            if age is not None and age > self.lease_seconds:
                 # Potential expiration. Wait and double check to avoid racing with a renewal or new lock.
                 time.sleep(random.uniform(0.5, 1.5))
 
                 try:
                     resp2 = self.s3.head_object(Bucket=self.bucket, Key=self.key)
-                    last_modified_2 = resp2['LastModified']
+                    last_modified_2 = resp2.get('LastModified')
                     etag_2 = resp2.get('ETag')
 
                     # If lock changed while we waited, don't break it

@@ -95,7 +95,7 @@ Any service implementing the S3 API should work:
 ## Locking and Conditional Writes
 
 Commits are serialised with an S3-native lock, and the commit point is a conditional
-PUT (compare-and-swap on the version hint). DataShard probes the endpoint once at
+PUT that creates `metadata/v{N}.metadata.json`. DataShard probes the endpoint once at
 start-up and uses that mode when the provider honours `If-None-Match` / `If-Match`
 (AWS S3, MinIO, OVH Object Storage and most others do). Leave
 `DATASHARD_S3_USE_CONDITIONAL_WRITES` unset.

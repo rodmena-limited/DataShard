@@ -13,11 +13,12 @@ After a fix lands, its probe must PASS; a probe that FAILs again reopens the fin
 ./run_all.sh                       # safe set: tmp dirs + local moto server (auto-started)
 AUDIT_ALLOW_EXTERNAL=1 ./run_all.sh   # also the probe_external_* probes (real endpoint)
 PYTHON=/path/to/python ./run_all.sh   # default: ../../.venv/bin/python
+AUDIT_SRC=/path/to/other/src python probe_x.py   # the same probe against another version
 ```
 
 External probes read `DATASHARD_S3_*` from the environment (falling back to the
 repo's `.env`), write only under a unique `audit-probe-<uuid>/` prefix and delete it.
-Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `AUDIT_APPENDS`, `AUDIT_COMMITS`.
+Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `AUDIT_APPENDS`, `AUDIT_COMMITS`, `AUDIT_STEP`, `AUDIT_SECONDS`.
 
 | Probe | Claim falsified | Ticket |
 |---|---|---|
@@ -47,3 +48,13 @@ Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `
 | probe_v0113_gc_markers_are_per_transaction | transactions with equal file names keep their files | #103 |
 | probe_v0113_gc_fails_closed | GC deletes nothing when storage cannot answer (local and HTTP faults) | #104 |
 | probe_v0113_failed_writes_release_descriptors | failed writes leak nothing; the warning names real methods | #105 |
+| probe_v0120_commit_outcome | a commit whose answer is lost is a commit (HTTP faults) | #107 |
+| probe_v0120_interrupt_at_any_instruction | an interrupt loses no row, and the exception says what happened | #107, #108 |
+| probe_v0120_killed_processes_and_maintenance | killed processes and maintenance lose no reported append | #107, #109, #110, #112 |
+| probe_v0120_gc_announces_deletes | GC deletes no file that a transaction commits at the same time | #109 |
+| probe_v0120_gc_keeps_files_of_readers | GC keeps files for readers and open transactions, and frees them later | #110, #111 |
+| probe_v0120_local_commit_durability | a cut-off write leaves a readable table; directories are synced | #112 |
+| probe_v0120_s3_lock_faults | a lost answer costs no lease; a live lock is not taken | #113 |
+| probe_v0120_migrate_and_relocate_interrupted, probe_v0120_migration_killed_at_each_step | a killed migration or relocation is completed by the next run | #114 |
+| probe_v0120_snapshot_time | snapshot times come from the storage | #115 |
+| probe_v0120_fork_while_committing | forked children can use the table | #116 |

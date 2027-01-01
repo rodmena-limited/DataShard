@@ -1,0 +1,99 @@
+version: 1
+
+concurrency:
+  group: ci-${{ ref }}
+  cancel_in_progress: true
+
+jobs:
+
+  lint:
+    name: "Lint and types"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 10
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: ruff
+        run: .venv/bin/ruff check .
+      - name: mypy
+        run: .venv/bin/mypy src
+
+  tests:
+    name: "Tests"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    matrix:
+      python: ["3.10", "3.13"]
+    timeout_minutes: 30
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python ${{ matrix.python }} .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+          .venv/bin/python --version
+      - name: the full test suite
+        run: .venv/bin/python -m pytest tests --junitxml=report.xml --durations=15
+    artifacts:
+      - report.xml
+
+  probes:
+    name: "Probes"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 45
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: DuckDB can download its extensions
+        run: .venv/bin/python -c "import duckdb; duckdb.connect().execute('INSTALL iceberg; INSTALL httpfs; LOAD iceberg; LOAD httpfs')"
+      - name: all probes, one after the other
+        run: PYTHON="$PWD/.venv/bin/python" bash audit/evaluations/run_all.sh
+
+  contention:
+    name: "16 writers on one local table"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 15
+    runs_on: {labels: [london]}
+    resources: {cpu: 6, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: contention
+        run: AUDIT_PROCS=16 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
+
+  interrupts:
+    name: "An interrupt at each instruction of a commit"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 30
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: interrupts
+        run: |
+          set -eu
+          pids=""
+          for offset in 1 2 3 4; do
+            AUDIT_STEP=12 AUDIT_OFFSET=$((offset * 3)) .venv/bin/python audit/evaluations/probe_v0120_interrupt_at_any_instruction.py &
+            pids="$pids $!"
+          done
+          failed=0
+          for pid in $pids; do wait "$pid" || failed=1; done
+          exit "$failed"

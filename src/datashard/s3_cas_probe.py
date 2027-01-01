@@ -6,11 +6,12 @@ s3_backend.py for the 500-line file cap (#71).
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from .logging_config import get_logger
-
-try:
-    from botocore.exceptions import ClientError
-except ImportError:  # pragma: no cover - boto3 optional
-    ClientError = Exception
+from .s3_consistency import (
+    is_permanent_s3_error,
+    is_precondition_failure,
+    is_transient_s3_error,
+    with_s3_retry,
+)
 
 logger = get_logger(__name__)
 
@@ -19,8 +20,31 @@ logger = get_logger(__name__)
 _CAS_SUPPORT_CACHE: Dict[Tuple[Optional[str], str], bool] = {}
 
 
+def _refuses(s3: Any, bucket: str, key: str, **condition: str) -> bool:
+    """Whether a PUT whose condition cannot hold is refused with 412.
+
+    Any other final answer means the provider does not support the condition. A transient
+    error is no answer: it is retried and then raised (#113).
+    """
+
+    def put() -> bool:
+        try:
+            s3.put_object(Bucket=bucket, Key=key, Body=b"overwrite", **condition)
+            return False
+        except Exception as e:
+            if is_precondition_failure(e):
+                return True
+            if is_transient_s3_error(e) or not hasattr(e, "response"):
+                raise
+            if is_permanent_s3_error(e):
+                logger.warning(f"S3 refused a conditional write probe: {e}")
+            return False
+
+    return with_s3_retry(put, f"S3 conditional write probe: {key}")
+
+
 def detect_conditional_writes(
-s3: Any, bucket: str, key_for: Callable[[str], str], endpoint_url: Optional[str]
+    s3: Any, bucket: str, key_for: Callable[[str], str], endpoint_url: Optional[str]
 ) -> bool:
     """Ask the provider, don't believe a comment (#59).
 
@@ -28,7 +52,8 @@ s3: Any, bucket: str, key_for: Callable[[str], str], endpoint_url: Optional[str]
     stale If-Match. A provider that honours preconditions answers 412 to both;
     one that silently overwrites (or rejects the header) is treated as having
     NO conditional-write support - enabling CAS there would be unsafe. The
-    result is cached per (endpoint, bucket) for the process lifetime.
+    result is cached per (endpoint, bucket) for the process lifetime. A probe that
+    ends in a transient error raises it and caches nothing (#113).
     """
     import uuid
 
@@ -37,25 +62,11 @@ s3: Any, bucket: str, key_for: Callable[[str], str], endpoint_url: Optional[str]
         return _CAS_SUPPORT_CACHE[cache_key]
 
     key = key_for(f".locks/.cas-probe-{uuid.uuid4().hex}")
-    supported = False
     try:
-        s3.put_object(Bucket=bucket, Key=key, Body=b"probe")
-        try:
-            s3.put_object(Bucket=bucket, Key=key, Body=b"overwrite", IfNoneMatch="*")
-            none_match_honoured = False  # overwrote: precondition ignored
-        except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
-            none_match_honoured = code in ("PreconditionFailed", "412", "ConditionalRequestConflict")
-        try:
-            s3.put_object(
-                Bucket=bucket, Key=key, Body=b"overwrite",
-                IfMatch='"00000000000000000000000000000000"',
-            )
-            if_match_honoured = False
-        except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
-            if_match_honoured = code in ("PreconditionFailed", "412", "ConditionalRequestConflict")
-        supported = none_match_honoured and if_match_honoured
+        with_s3_retry(lambda: s3.put_object(Bucket=bucket, Key=key, Body=b"probe"), f"S3 write: {key}")
+        supported = _refuses(s3, bucket, key, IfNoneMatch="*") and _refuses(
+            s3, bucket, key, IfMatch='"00000000000000000000000000000000"'
+        )
     finally:
         try:
             s3.delete_object(Bucket=bucket, Key=key)
@@ -71,4 +82,3 @@ s3: Any, bucket: str, key_for: Callable[[str], str], endpoint_url: Optional[str]
         )
     _CAS_SUPPORT_CACHE[cache_key] = supported
     return supported
-

@@ -35,7 +35,7 @@ Locking and Conditional Writes
 ==============================
 
 Commits are serialised with an S3-native lock, and the commit point itself is a
-conditional PUT (compare-and-swap on the version hint). DataShard probes the
+conditional PUT that creates ``metadata/v{N}.metadata.json``. DataShard probes the
 endpoint once at start-up with a conditional PUT and uses that mode when the
 provider honours ``If-None-Match`` / ``If-Match`` - AWS S3, MinIO, OVH Object
 Storage and most others do. Leave ``DATASHARD_S3_USE_CONDITIONAL_WRITES`` unset.
@@ -45,6 +45,18 @@ falling back to the best-effort polling lock: under that lock two concurrent
 writers can both report success and one snapshot is silently lost. For a table
 with a single writer you may set ``DATASHARD_S3_ALLOW_UNSAFE_LOCK=1`` to accept
 the risk explicitly.
+
+When S3 does not answer
+-----------------------
+
+If the answer to the conditional PUT is lost, DataShard reads the version back and compares it
+with what it sent. A version that is missing is sent again, up to three times. When the version
+cannot be read either, the commit raises ``AmbiguousCommitError`` and keeps its files
+(see :doc:`operating`).
+
+The lock is a lease of 60 seconds that its holder renews every 20 seconds. Requests for the lock
+that fail with a temporary error are repeated until the timeout. If the holder was killed, the
+next writer takes the lock over once the lease has run out.
 
 Configuration
 =============

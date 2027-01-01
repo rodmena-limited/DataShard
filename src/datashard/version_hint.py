@@ -5,6 +5,9 @@ identity and metadata/version-hint.text is a pointer readers start from - never
 the truth. A hint that lags (a committer crashed between its metadata write and
 the hint write) is healed by the next reader, which probes v{N+1}.
 
+The hint only moves forward: on S3 by conditional PUT, on local storage because each
+write happens under the table lock (#112).
+
 Legacy tables (root metadata.version-hint.text, v{N}-{hex} names or snake_case
 documents) are detected and refused with the migration instruction (#89).
 """
@@ -16,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from .data_structures import TableMetadata
 from .exceptions import LegacyLayoutError
 from .logging_config import get_logger
+from .table_lock import run_if_free, run_locked
 
 if TYPE_CHECKING:
     from .lock_provider import LockProvider
@@ -37,8 +41,24 @@ MIGRATED_HINT_PATH = "metadata.version-hint.text.migrated"
 _MAX_PROBE_AHEAD = 10_000
 
 
+# Cap on retained metadata-log entries (Iceberg's property name). Superseded metadata
+# files outside the log are reclaimed by garbage_collect() (#68).
+PREVIOUS_VERSIONS_MAX_PROPERTY = "write.metadata.previous-versions-max"
+DEFAULT_PREVIOUS_VERSIONS_MAX = 10
+
+
 def metadata_file_name(version: int) -> str:
     return f"v{version}.metadata.json"
+
+
+def previous_versions_max(properties: Dict[str, str]) -> int:
+    """How many superseded metadata versions a table keeps: at least one, as in Iceberg."""
+    raw = properties.get(PREVIOUS_VERSIONS_MAX_PROPERTY)
+    try:
+        return max(int(raw), 1) if raw is not None else DEFAULT_PREVIOUS_VERSIONS_MAX
+    except (TypeError, ValueError):
+        logger.warning(f"Ignoring invalid {PREVIOUS_VERSIONS_MAX_PROPERTY}={raw!r} (not an integer)")
+        return DEFAULT_PREVIOUS_VERSIONS_MAX
 
 
 class _VersionHintMixin:
@@ -53,8 +73,6 @@ class _VersionHintMixin:
     if TYPE_CHECKING:  # provided by MetadataManager
 
         def _read_metadata_file(self, path: str) -> TableMetadata: ...
-
-        def _release_lock_safely(self) -> None: ...
 
     # ------------------------------------------------------------------ hint I/O
 
@@ -82,22 +100,25 @@ class _VersionHintMixin:
         self,
         version: int,
         known: Optional[Tuple[Optional[int], Optional[str]]] = None,
-    ) -> None:
-        """Point the hint at `version` unless it already names a higher one.
+    ) -> Optional[int]:
+        """Point the hint at `version` unless it already names a higher one. Returns the
+        version the hint names afterwards, or None when that is not known.
 
         Best effort and never raises: after the commit point a hint failure must
         not turn a durable commit into a reported failure. On CAS backends the
         write is conditional on the hint's ETag so a slow writer cannot regress it;
         `known` is the (version, etag) a caller has just read, which saves the
-        re-read on the commit path (one S3 round trip per commit).
+        re-read on the commit path (one S3 round trip per commit). Elsewhere the
+        caller holds the table lock and the hint is read again.
         """
         content = str(version).encode("utf-8")
         try:
             if not self.storage.supports_cas:
-                current = known[0] if known is not None else self._read_version_hint()
-                if current is None or current < version:
-                    self.storage.write_file(self.HINT_PATH, content)
-                return
+                current = self._read_version_hint()
+                if current is not None and current >= version:
+                    return current
+                self.storage.write_file(self.HINT_PATH, content)
+                return version
             from .storage_backend import CASConflictError
 
             for attempt in range(4):
@@ -110,10 +131,10 @@ class _VersionHintMixin:
                     except FileNotFoundError:
                         current, etag = None, None
                 if current is not None and current >= version:
-                    return
+                    return current
                 try:
                     self.storage.write_file_cas(self.HINT_PATH, content, etag)
-                    return
+                    return version
                 except CASConflictError:
                     continue  # someone else moved it; re-read and re-check
             logger.warning(f"Version hint for {self.table_path} not advanced to {version} after retries")
@@ -122,6 +143,21 @@ class _VersionHintMixin:
                 f"Version hint for {self.table_path} could not be advanced to {version}: {e}. "
                 f"datashard readers heal it; foreign readers may lag until the next commit."
             )
+        return None
+
+    def _advance_hint_if_free(self, version: int) -> None:
+        """Advance the hint from a reader, which must not wait for writers.
+
+        Without conditional writes the lock is needed: a reader that stalled between its
+        read and its write would move the hint back to a version that may be deleted.
+        """
+        if self.storage.supports_cas or self.lock_provider.is_held():
+            self._advance_hint(version)
+            return
+        try:
+            run_if_free(self.lock_provider, lambda: self._advance_hint(version))
+        except Exception as e:  # noqa: BLE001 - a reader may lack write permission
+            logger.debug(f"Hint for {self.table_path} not healed: {e}")
 
     def heal_hint(self, from_version: int) -> int:
         """Probe forward from `from_version` and move the hint to the highest version
@@ -133,7 +169,7 @@ class _VersionHintMixin:
                 f"Version hint for {self.table_path} lagged at {from_version}; "
                 f"latest committed version is {latest} (healing)"
             )
-            self._advance_hint(latest)
+            self._advance_hint_if_free(latest)
         return latest
 
     # ------------------------------------------------------------ resolution
@@ -162,10 +198,26 @@ class _VersionHintMixin:
         """Highest version whose metadata file exists, starting from `version`."""
         v = version
         for _ in range(_MAX_PROBE_AHEAD):
-            if not self.storage.exists(f"{self.metadata_path}/{metadata_file_name(v + 1)}"):
+            if not self.storage.has_content(f"{self.metadata_path}/{metadata_file_name(v + 1)}"):
                 return v
             v += 1
         return v
+
+    def _newest_version_after(self, version: int) -> int:
+        """The newest committed version above `version`, whose file is missing.
+
+        Garbage collection deletes versions from the lowest upwards, so a missing version
+        means a stale hint or a stalled reader. Versions below it are older states of the
+        table and are never used.
+        """
+        versions, _legacy = self._metadata_versions_on_disk()
+        for candidate in sorted((v for v in versions if v > version), reverse=True):
+            if self.storage.has_content(f"{self.metadata_path}/{versions[candidate]}"):
+                return candidate
+        raise FileNotFoundError(
+            f"Table {self.table_path}: the version hint names version {version}, its metadata file is "
+            f"missing, and there is no newer version"
+        )
 
     def _legacy_layout_present(self) -> bool:
         if self.storage.exists(LEGACY_HINT_PATH):
@@ -201,8 +253,11 @@ class _VersionHintMixin:
             latest = self.heal_hint(hinted) if probe else hinted
             return latest, metadata_file_name(latest)
         versions, legacy = self._metadata_versions_on_disk()
+        top = max(versions, default=0)
+        while versions and not self.storage.has_content(f"{self.metadata_path}/{versions[top]}"):
+            del versions[top]
+            top = max(versions, default=0)
         if versions:
-            top = max(versions)
             # A pre-0.8 table used these same filenames with snake_case CONTENT. Check
             # before touching the hint: refusing a legacy table must write nothing into it.
             from .metadata_serde import is_legacy_document
@@ -214,7 +269,13 @@ class _VersionHintMixin:
                 if isinstance(e, LegacyLayoutError):
                     raise
             logger.warning(f"Version hint missing for {self.table_path}; using v{top} from the listing")
-            self._advance_hint(top)
+            if self.storage.exists(LEGACY_HINT_PATH):
+                raise LegacyLayoutError(
+                    f"The migration of {self.table_path} was interrupted: {LEGACY_HINT_PATH} is still there, and "
+                    f"clients older than 0.10 may use it. Run 'datashard migrate {self.table_path}' again to "
+                    f"finish the migration."
+                )
+            self._advance_hint_if_free(top)
             return top, versions[top]
         if legacy or self.storage.exists(LEGACY_HINT_PATH):
             self._raise_legacy("root version hint / v{N}-{hex} metadata files")
@@ -228,13 +289,14 @@ class _VersionHintMixin:
         if version is None:
             raise ValueError(f"{metadata_file!r} is not a version or a vN.metadata.json name")
         metadata = self._read_metadata_file(f"{self.metadata_path}/{metadata_file_name(version)}")
+        target = version
+
+        def point() -> None:
+            self.storage.write_file(self.HINT_PATH, str(target).encode("utf-8"))
+            self.current_version = target
+
         with self._lock:
-            self.lock_provider.acquire()
-            try:
-                self.storage.write_file(self.HINT_PATH, str(version).encode("utf-8"))
-                self.current_version = version
-            finally:
-                self._release_lock_safely()
+            run_locked(self.lock_provider, point)
         logger.warning(f"Version hint for {self.table_path} set by operator to {version}")
         return metadata
 

@@ -5,6 +5,65 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2027-01-01
+
+This release fixes the defects of the audit that sat in the commit, the garbage collection and the
+locks. Several of them could lose committed rows or leave a table unreadable.
+
+Upgrade the processes that run `garbage_collect()` first, because an older collector does not
+respect the new protections. The table format is unchanged, and 0.11 and 0.12 clients can work on
+one table.
+
+### Changed behaviour
+- **The space of an expired snapshot is freed one grace period later (#110).** The first collection
+  after `expire_snapshots()` keeps files that were in use less than an hour ago, and the first
+  collection after that hour deletes them. `grace_period_ms=0` still frees them at once.
+- **`append_files()` can raise `GarbageCollectionConflict` (#109).** This happens when a collector is
+  deleting the same file and has not finished after 30 seconds. Nothing is committed.
+- **A lock timeout raises `LockTimeoutError` (#108).** It is a `TimeoutError`, so existing handlers
+  keep working.
+- **`inflight_timeout_ms` below two hours needs `allow_short_grace=True` (#109).**
+
+### Fixed
+- **A commit on S3 deleted its own manifests when the answer to its last write was lost (#107).**
+  The table could not be read afterwards. datashard now reads the version back and compares it with
+  what it sent.
+- **Ctrl-C at the end of a commit deleted the committed data files (#107).** The same happened with a
+  signal handler that raises. The files of a transaction are now removed only when it is certain
+  that the transaction was not committed.
+- **An interrupt could leave the table lock held until the process ended (#108).**
+- **Garbage collection could delete a file while a transaction was committing it (#109).** This
+  concerned files passed to `append_files()` and transactions that stayed open for more than 24
+  hours. The collector now announces its deletes, and the writer checks for them before it commits.
+- **Garbage collection deleted files that a running scan still needed (#110).**
+- **A long transaction failed when its base snapshot had expired (#111).** It now retries on the
+  current version.
+- **A full disk could leave a partial metadata version on a filesystem without hard links (#112).**
+- **A reader that stalled could move the version hint back to a deleted version (#112).**
+- **New directories were not synced into their parent (#112).** A power failure shortly after
+  `create_table` could lose the table.
+- **One lost answer from S3 blocked the table lock for 60 seconds (#113).** Three refused requests in
+  a row made the process treat the endpoint as unsuitable until it was restarted.
+- **A host whose clock was ahead could take a lock that was in use (#113).** Lock ages now come from
+  the clock of the S3 server.
+- **An interrupted `datashard migrate` left the old version hint in place (#114).** Clients older than
+  0.10 could then write a second history. The next run finishes the job, and it reports a second
+  history if there is one.
+- **Garbage collection could delete the manifests of a running `relocate` (#114).**
+- **Snapshot times came from the clock of each writer (#115).** They now come from the S3 server, or
+  from the filesystem that holds the table. `retain_last` keeps the snapshots that were committed
+  last, whatever their time is.
+- **A process that forked while another thread was committing could hang (#116).**
+
+### Added
+- Exceptions raised during a commit have the attribute `commit_outcome` with the value `committed`,
+  `not_committed` or `unknown`.
+- `GarbageCollectionConflict` and `LockTimeoutError` can be imported from `datashard`.
+- `docs/operating.rst` describes garbage collection next to running writers, failed commits, forks and
+  clocks.
+
+@@VERIFIED@@
+
 ## [0.11.3] - 2027-01-01
 
 Fixes from an audit of 0.11.2. In that version garbage collection could delete live data in three

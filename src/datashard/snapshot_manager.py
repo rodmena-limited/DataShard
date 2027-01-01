@@ -4,8 +4,9 @@ Snapshotting and time travel functionality for the Python Iceberg implementation
 
 from copy import deepcopy
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .commit_outcome import CommitOutcome
 from .data_structures import HistoryEntry, Snapshot, TableMetadata
 from .logging_config import get_logger
 from .metadata_manager import MetadataManager
@@ -16,6 +17,32 @@ logger = get_logger(__name__)
 # write.metadata.previous-versions-max governs METADATA FILES, not snapshots,
 # so datashard uses its own explicit property and never prunes by default.
 SNAPSHOT_RETENTION_PROPERTY = "datashard.snapshot.retention-count"
+
+
+# A parent further ahead than this comes from a host with a wrong clock (#115).
+MAX_PARENT_AHEAD_MS = 5 * 60 * 1000
+
+
+def next_snapshot_time(now_ms: int, base: TableMetadata) -> int:
+    """The time of a new snapshot on top of `base`: later than its parent's, unless the
+    parent's time is so far ahead that it would move all later snapshots too."""
+    parent = next((s for s in base.snapshots if s.snapshot_id == base.current_snapshot_id), None)
+    if parent is None or parent.timestamp_ms < now_ms:
+        return now_ms
+    ahead = parent.timestamp_ms - now_ms
+    if ahead <= MAX_PARENT_AHEAD_MS:
+        return parent.timestamp_ms + 1
+    logger.warning(
+        f"Snapshot {parent.snapshot_id} is dated {ahead / 1000:.0f} s ahead of the storage clock. The "
+        f"new snapshot uses the storage clock, so snapshot times are not in commit order here. "
+        f"Check the clock of the host that wrote it."
+    )
+    return now_ms
+
+
+def commit_order(snapshot: Snapshot) -> Tuple[int, int]:
+    """Sort key: sequence numbers rise with each commit, whatever the clocks said."""
+    return snapshot.sequence_number or 0, snapshot.timestamp_ms
 
 
 def repoint_parents_to_surviving_ancestors(
@@ -63,6 +90,7 @@ class SnapshotManager:
         snapshot_id: Optional[int] = None,
         metadata_mutator: Optional[Callable[[TableMetadata], None]] = None,
         sequence_number: Optional[int] = None,
+        outcome: Optional[CommitOutcome] = None,
     ) -> Snapshot:
         """Create a new snapshot with proper OCC handling.
 
@@ -86,6 +114,7 @@ class SnapshotManager:
                 Callers that already stamped it into manifest entries MUST pass
                 the same value here; otherwise it is derived from the base
                 metadata's last_sequence_number.
+            outcome: Receives the outcome of the commit, also when this raises.
         """
         import uuid
 
@@ -110,7 +139,7 @@ class SnapshotManager:
         # Create new snapshot
         snapshot = Snapshot(
             snapshot_id=snapshot_id,
-            timestamp_ms=int(datetime.now().timestamp() * 1000),
+            timestamp_ms=next_snapshot_time(self.metadata_manager.storage.now_ms(), base_metadata),
             manifest_list=manifest_list_path,
             parent_snapshot_id=parent_snapshot_id,
             operation=operation,
@@ -129,7 +158,9 @@ class SnapshotManager:
             base_metadata.last_sequence_number, sequence_number
         )
 
-        # Add to snapshot log
+        # Iceberg's Java library rejects a snapshot log whose times do not rise.
+        for entry in new_metadata.snapshot_log:
+            entry.timestamp_ms = min(entry.timestamp_ms, snapshot.timestamp_ms)
         history_entry = HistoryEntry(
             timestamp_ms=snapshot.timestamp_ms, snapshot_id=snapshot.snapshot_id
         )
@@ -149,7 +180,7 @@ class SnapshotManager:
 
         # Commit the updated metadata using OCC (base and new metadata)
         # This will fail if the base doesn't match the current state
-        self.metadata_manager.commit(base_metadata, new_metadata)
+        self.metadata_manager.commit(base_metadata, new_metadata, outcome=outcome)
 
         # Return the snapshot that was created
         return snapshot
@@ -170,7 +201,7 @@ class SnapshotManager:
             return
 
         current_id = metadata.current_snapshot_id
-        sorted_snapshots = sorted(metadata.snapshots, key=lambda s: s.timestamp_ms)
+        sorted_snapshots = sorted(metadata.snapshots, key=commit_order)
         kept = sorted_snapshots[-retention_count:]
         kept_ids = {s.snapshot_id for s in kept}
         # Never drop the current snapshot, whatever its age.

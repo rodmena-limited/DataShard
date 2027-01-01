@@ -1,38 +1,44 @@
 """
 Garbage collection for orphaned data and metadata files.
 
-Safety model (bank-grade, fail closed):
-- If ANY reachable manifest list or manifest cannot be read, or fails the length /
-  sha256 check recorded at commit time (#58), collection ABORTS without deleting
-  anything. Unknown reachability means nothing is deleted.
-- Every "older than" decision is relative to the instant GC STARTED (taken before
-  the first storage read), never to "now" at deletion time. A file written after
-  GC started can never look old enough to delete, however long GC runs (#57).
-  That instant is read from the STORAGE's clock (S3: the server's Date header),
-  because object timestamps are the server's; a GC host running fast once
-  deleted a commit that landed mid-run (#77).
-- In-flight markers are loaded BEFORE the table metadata is read, so a
-  transaction that commits after the metadata read is still covered by the
-  markers it held at that instant (#57). Markers protect files regardless of age
-  until they exceed the abandonment timeout.
-- Manifest paths and storage listings are normalised by ONE rule (drop the
-  leading slash). table_path is never stripped as a string prefix: doing so
-  mis-normalised every path of a table whose name is itself a prefix of
-  "data"/"metadata" and deleted the whole table (#56).
-- The grace period must exceed the longest transaction plus the longest GC run;
-  values below MIN_GRACE_PERIOD_MS are refused unless allow_short_grace=True.
+Safety model (fail closed):
+- If a file that decides what is reachable cannot be listed, read or verified against the
+  length / sha256 recorded at commit time (#58), the collection aborts.
+- Ages are measured against the moment the collection started, on the clock of the storage
+  (S3: the server's Date header), because that clock dates the files (#57, #77).
+- In-flight markers are read before the table metadata: a transaction that commits after
+  the metadata was read was in flight, and marked, when the markers were read (#57).
+- The grace period counts from the moment a file became unreachable, so a reader that
+  started before a snapshot expired can finish (#110, gc_reachability.py).
+- Data files are announced in an intent before they are deleted, and markers and metadata
+  are read again in between. Writers check the intents before they commit files that
+  already existed (#109, gc_intents.py).
+- A file is deleted only for a short time after that second look. A collection that was
+  suspended for longer leaves the rest to the next one.
 """
 
 import logging
 import time
-from typing import Callable, Dict, Optional, Set
+from typing import Dict, List, Set, Tuple
 
-from .data_structures import ManifestFile, Snapshot, TableMetadata
+from .data_structures import TableMetadata
 from .exceptions import GarbageCollectionAborted
 from .file_manager import FileManager
 from .gc_inflight import INFLIGHT_PATH, Protection, load_protection
+from .gc_intents import (
+    INTENT_LIFETIME_SECONDS,
+    INTENT_PATH,
+    MAX_PATHS_PER_INTENT,
+    DeletionWindow,
+    DeletionWindowClosed,
+    write_intent,
+)
+from .gc_reachability import Reachability, normalize_path
+from .inflight_markers import CLAIM_AGAIN_AFTER_SECONDS
 from .metadata_manager import MetadataManager
-from .version_hint import _METADATA_FILE_RE
+from .s3_consistency import is_permanent_s3_error
+from .storage_backend import TEMP_PREFIX
+from .version_hint import _METADATA_FILE_RE, LEGACY_HINT_PATH, previous_versions_max
 
 # Client/server clock difference above which GC warns (age decisions still use the
 # storage clock; the warning is for the operator).
@@ -44,6 +50,9 @@ logger = logging.getLogger(__name__)
 # become normal GC candidates. Must comfortably exceed any legitimate
 # transaction duration.
 DEFAULT_INFLIGHT_TIMEOUT_MS = 24 * 3600 * 1000
+
+# Writers renew markers older than CLAIM_AGAIN_AFTER_SECONDS when they commit.
+MIN_INFLIGHT_TIMEOUT_MS = int(2 * CLAIM_AGAIN_AFTER_SECONDS * 1000)
 
 # Shortest grace period accepted without an explicit opt-in (#57).
 MIN_GRACE_PERIOD_MS = 5 * 60 * 1000
@@ -73,23 +82,25 @@ class GarbageCollector:
         allow_short_grace: bool = False,
     ) -> Dict[str, int]:
         """
-        Delete files that are not referenced by any valid snapshot and are older than
-        grace_period_ms, measured from the instant this call started.
+        Delete files that no snapshot has referenced for grace_period_ms, measured from
+        the instant this call started.
 
         Args:
-            grace_period_ms: Minimum age of orphaned files to delete (milliseconds).
-                Default: 1 hour. Must exceed the longest transaction plus the
-                longest GC run on this table.
+            grace_period_ms: How long a file stays after its last snapshot expired, and
+                the minimum age of any file to delete (milliseconds). Default: 1 hour.
+                Must exceed the longest scan and the longest GC run on this table. With 0
+                only the files of the current version are kept.
             inflight_timeout_ms: Age after which an in-flight transaction marker
                 is considered abandoned. Default: 24 hours.
-            allow_short_grace: Accept a grace period below MIN_GRACE_PERIOD_MS.
-                Only safe on a table with no concurrent writers (tests).
+            allow_short_grace: Accept a grace period below MIN_GRACE_PERIOD_MS or a marker
+                timeout below MIN_INFLIGHT_TIMEOUT_MS. Only safe on a table with no
+                concurrent readers and writers (tests).
 
         Returns:
             Dict with counts of deleted files by type.
 
         Raises:
-            ValueError: grace_period_ms negative, or too short without opt-in.
+            ValueError: grace_period_ms negative, or a limit too short without opt-in.
             GarbageCollectionAborted: If any reachable manifest (list) could not
                 be read or verified - nothing is deleted in that case (fail closed).
         """
@@ -102,11 +113,14 @@ class GarbageCollector:
                 f"delete live data (#57). Pass allow_short_grace=True only on a table with no "
                 f"concurrent writers."
             )
+        if inflight_timeout_ms < MIN_INFLIGHT_TIMEOUT_MS and not allow_short_grace:
+            raise ValueError(
+                f"inflight_timeout_ms={inflight_timeout_ms} is below the minimum {MIN_INFLIGHT_TIMEOUT_MS} ms. "
+                f"Writers renew their markers only after {CLAIM_AGAIN_AFTER_SECONDS:.0f} s (#109)."
+            )
 
         stats = {"data_files": 0, "manifest_files": 0, "manifest_lists": 0, "metadata_files": 0}
 
-        # 0. The clock for every age decision is taken BEFORE any storage read, from
-        # the storage's own clock (#77).
         gc_start_ms = self.storage.clock_ms()
         skew_ms = gc_start_ms - time.time() * 1000
         if abs(skew_ms) > CLOCK_SKEW_WARN_MS:
@@ -114,96 +128,65 @@ class GarbageCollector:
                 f"Clock skew of {skew_ms / 1000:+.0f} s between the storage server and this host; "
                 f"GC age decisions use the server clock"
             )
+        cutoff_ms = gc_start_ms - grace_period_ms
 
-        # 1. In-flight markers FIRST (#57): a commit that lands after the metadata
-        # read below was necessarily in flight - and marked - at this instant.
-        protected_files = load_protection(self.storage, inflight_timeout_ms, gc_start_ms)
-
-        # 2. Table metadata: the reachability view.
+        run = _Run(self, gc_start_ms, inflight_timeout_ms)
         metadata = self.metadata_manager.refresh()
         if not metadata:
             return stats
-
+        if self.storage.exists(LEGACY_HINT_PATH):
+            raise GarbageCollectionAborted(
+                f"Aborting GC: {LEGACY_HINT_PATH} is still there, so the migration of this table was interrupted "
+                f"and clients older than 0.10 can have added files that only they know. Run 'datashard migrate "
+                f"{self.table_path}' again. Nothing was deleted."
+            )
         logger.info(f"Starting garbage collection for {self.table_path}")
-        if protected_files:
-            logger.info(f"Protecting {len(protected_files)} in-flight files from GC")
+        run.reachable.add_current(metadata)
 
-        # 3. Reachability. ANY failure here aborts the whole collection: deleting
-        # based on incomplete reachability deletes live data.
-        reachable_data_files: Set[str] = set()
-        reachable_manifests: Set[str] = set()
-        reachable_manifest_lists: Set[str] = set()
-
-        resolve = self.storage.path_resolver()
-        lists_by_path: Dict[str, Snapshot] = {}
-        for snapshot in metadata.snapshots:
-            if snapshot.manifest_list:
-                lists_by_path.setdefault(self._normalize_path(snapshot.manifest_list), snapshot)
-        reachable_manifest_lists.update(lists_by_path)
-
-        manifests_by_path: Dict[str, ManifestFile] = {}
-        for m_list_path, snapshot in lists_by_path.items():
-            exp_len, exp_sum = FileManager.snapshot_list_integrity(snapshot)
-            try:
-                manifests = self.file_manager.read_manifest_list_file(
-                    m_list_path, expected_length=exp_len, expected_checksum=exp_sum
-                )
-            except Exception as e:
-                raise GarbageCollectionAborted(
-                    f"Aborting GC: cannot read reachable manifest list {m_list_path}: {e}. "
-                    f"Nothing was deleted."
-                ) from e
-            for m in manifests:
-                if m.manifest_path:
-                    manifests_by_path.setdefault(self._normalize_path(m.manifest_path), m)
-        reachable_manifests.update(manifests_by_path)
-
-        for m_path, m in manifests_by_path.items():
-            try:
-                data_files = self.file_manager.read_manifest_file(
-                    m_path, expected_length=m.manifest_length, expected_checksum=m.checksum
-                )
-            except Exception as e:
-                raise GarbageCollectionAborted(
-                    f"Aborting GC: cannot read reachable manifest {m_path}: {e}. "
-                    f"Nothing was deleted."
-                ) from e
-            for df in data_files:
-                reachable_data_files.add(self._normalize_path(df.file_path))
-                reachable_data_files.add(resolve(df.file_path))
-
-        logger.info(f"Found reachable: {len(reachable_manifest_lists)} manifest lists, "
-                    f"{len(reachable_manifests)} manifests, {len(reachable_data_files)} data files")
-
-        # 4. List storage and delete orphans older than the cutoff.
-        cutoff_ms = gc_start_ms - grace_period_ms
-        protected_files.paths.update({resolve(path) for path in protected_files.paths})
-
-        stats["data_files"] = self._gc_prefix("data", reachable_data_files, protected_files, cutoff_ms)
-
-        # Manifests AND manifest lists are the .avro files under metadata/ (and
-        # under metadata/manifests/ for tables written before 0.10). In-flight
-        # protection applies here too: a commit in progress has written its
-        # manifests before the metadata that makes them reachable. Only .avro
-        # files are candidates here - the hint, the metadata versions and the
-        # inflight markers under the same prefix are handled elsewhere.
-        all_reachable_manifests = reachable_manifests.union(reachable_manifest_lists)
-        stats["manifest_files"] = self._gc_prefix(
-            self.file_manager.metadata_path,
-            all_reachable_manifests,
-            protected_files,
-            cutoff_ms,
-            candidate=self._is_manifest_candidate,
+        meta_dir = self.metadata_manager.metadata_path
+        oldest_needed = None
+        if grace_period_ms > 0:
+            oldest_needed = run.reachable.add_grace_period(
+                self.metadata_manager, lambda: self._list(meta_dir), cutoff_ms
+            )
+        logger.info(
+            f"Found reachable: {len(run.reachable.manifest_lists)} manifest lists, "
+            f"{len(run.reachable.manifests)} manifests, {len(run.reachable.data_files)} data files; "
+            f"{len(run.protection)} in flight"
         )
 
-        # Superseded metadata files (v*.metadata.json outside the current version
-        # and the retained metadata log) and temp-file leftovers under metadata/.
-        stats["metadata_files"] = self._gc_metadata_files(metadata, cutoff_ms)
+        # Metadata first: it needs no intent, and it makes room for one on a full disk.
+        stats["manifest_files"] = run.delete_manifests(self._list(meta_dir), cutoff_ms)
+        stats["metadata_files"] = self._delete_metadata_files(metadata, oldest_needed, cutoff_ms)
+        stats["data_files"] = run.delete_data_files(self._list("data"), cutoff_ms)
 
         logger.info(f"Garbage collection complete. Deleted: {stats}")
         return stats
 
-    def _is_manifest_candidate(self, norm_path: str) -> bool:
+    def _list(self, prefix: str) -> List[Tuple[str, float]]:
+        """(path, modification time) of the files under `prefix`.
+
+        A path outside the table matches no reachable file, so all of them would look
+        like orphans (#45). That aborts the collection, as an error of the listing does.
+        """
+        try:
+            listed = self.storage.list_files_with_mtime(prefix)
+        except Exception as e:
+            raise GarbageCollectionAborted(
+                f"Aborting GC: cannot list files under {prefix}: {e}"
+            ) from e
+        result = []
+        for listed_path, mtime in listed:
+            path = normalize_path(listed_path)
+            if not path or path == ".." or path.startswith("../") or "/../" in path:
+                raise GarbageCollectionAborted(
+                    f"Aborting GC: storage listing under '{prefix}' returned a path outside "
+                    f"the table root ({listed_path!r}). Reachability cannot be determined."
+                )
+            result.append((path, mtime))
+        return result
+
+    def is_manifest_candidate(self, path: str) -> bool:
         """True only for OUR manifest / manifest-list objects.
 
         Since 0.10 they sit DIRECTLY under metadata/ (Iceberg layout); tables
@@ -213,147 +196,188 @@ class GarbageCollector:
         - is not a candidate. Sweeping the whole metadata/ subtree by suffix once
         deleted a sibling directory's archive (#63 class).
         """
-        if not norm_path.endswith(".avro"):
+        if not path.endswith(".avro"):
             return False
-        parent = norm_path.rpartition("/")[0]
+        parent = path.rpartition("/")[0]
         return parent in (self.file_manager.metadata_path, self.file_manager.legacy_manifests_path)
 
-    def _gc_metadata_files(self, metadata: TableMetadata, cutoff_ms: float) -> int:
-        """Delete superseded metadata files older than the cutoff (#68).
+    def _delete_metadata_files(
+        self, metadata: TableMetadata, oldest_needed: "str | None", cutoff_ms: float
+    ) -> int:
+        """Delete superseded metadata versions and temporary files older than the cutoff (#68).
 
-        The current version, its metadata_log and the retention depth are re-read
-        HERE, at reclaim time: a commit that landed during reachability has moved
-        the hint on, and its log names the file that was current when GC started
-        (#76). Kept: every metadata file whose version is within
-        write.metadata.previous-versions-max of the current version (or ahead of
-        it), every file the current log names, and anything newer than the cutoff.
-        Everything else under metadata/ that is a v*.metadata.json or a '.tmp.*'
-        leftover is reclaimed. Every commit used to leave a full metadata copy
-        behind forever, which is quadratic in the number of commits.
+        Kept are the versions within write.metadata.previous-versions-max of the current
+        one, every version the current log names, and the version `oldest_needed` of the
+        grace period. The current version is read again here, because commits may have
+        landed since the collection started (#76).
+
+        Versions are deleted from the lowest upwards, and the sweep stops at the first one
+        that is kept or cannot be deleted. The versions on the storage therefore have no
+        gap, which readers rely on when they look for a newer version (#112).
         """
         meta_dir = self.metadata_manager.metadata_path
-        current = self.metadata_manager.refresh()  # fresh view, not the one from GC start
-        if current is None:
-            return 0
-        info = self.metadata_manager._current_version_info()
-        if info is None:
-            return 0
-        current_version, current_file = info
-        raw_max = current.properties.get(MetadataManager.PREVIOUS_VERSIONS_MAX_PROPERTY)
-        try:
-            keep_versions = (
-                int(raw_max) if raw_max is not None else MetadataManager.DEFAULT_PREVIOUS_VERSIONS_MAX
-            )
-        except (TypeError, ValueError):
-            keep_versions = MetadataManager.DEFAULT_PREVIOUS_VERSIONS_MAX
-        oldest_kept_version = current_version - max(keep_versions, 0)
+        metadata = self.metadata_manager.refresh() or metadata
+        current_version = self.metadata_manager.current_version
+        oldest_kept_version = current_version - previous_versions_max(metadata.properties)
 
-        keep: Set[str] = {f"{meta_dir}/{current_file}"}
-        for entry in current.metadata_log:
+        keep: Set[str] = {oldest_needed} if oldest_needed else set()
+        for entry in metadata.metadata_log:
             named = entry.get("metadata-file") if isinstance(entry, dict) else None
             if named:
                 try:
-                    keep.add(self._normalize_path(self.file_manager.to_relative(named)))
+                    keep.add(normalize_path(self.file_manager.to_relative(named)))
                 except ValueError:
                     continue  # a foreign writer's file elsewhere: not under our metadata/
 
-        try:
-            listed = self.storage.list_files_with_mtime(meta_dir)
-        except Exception as e:
-            raise GarbageCollectionAborted(
-                f"Aborting GC: cannot list files under {meta_dir}: {e}"
-            ) from e
+        versions: List[Tuple[int, str, float]] = []
+        leftovers: List[str] = []
+        for path, mtime in self._list(meta_dir):
+            parent, _, base = path.rpartition("/")
+            match = _METADATA_FILE_RE.match(base)
+            if match and parent == meta_dir:
+                versions.append((int(match.group(1)), path, mtime * 1000))
+            elif base.startswith(TEMP_PREFIX) and parent in (meta_dir, INTENT_PATH) and mtime * 1000 < cutoff_ms:
+                leftovers.append(path)
 
         deleted = 0
-        for rel, mtime in listed:
-            norm = self._normalize_path(rel)
-            parent, _, base = norm.rpartition("/")
-            if parent != meta_dir:
-                continue  # manifests/, inflight/ are handled elsewhere
-            match = _METADATA_FILE_RE.match(base)
-            if not (match or base.startswith(".tmp.")):
-                continue
-            if norm in keep:
-                continue
-            if match and int(match.group(1)) >= oldest_kept_version:
-                continue  # inside the retention window (or ahead of the current version)
-            try:
-                if mtime * 1000 < cutoff_ms:
-                    logger.debug(f"Deleting superseded metadata file: {norm}")
-                    self.storage.delete_file(norm)
-                    deleted += 1
-            except Exception as e:
-                logger.warning(f"Failed to process superseded metadata file {norm}: {e}")
+        for version, path, mtime_ms in sorted(versions):
+            if path in keep or version >= oldest_kept_version or mtime_ms >= cutoff_ms:
+                break
+            if not self._delete(path):
+                break
+            deleted += 1
+        deleted += sum(self._delete(path) for path in leftovers)
         if deleted:
             logger.info(f"Deleted {deleted} superseded metadata file(s) under {meta_dir}")
         return deleted
 
-    def _gc_prefix(
-        self,
-        prefix: str,
-        reachable_set: Set[str],
-        protection: Protection,
-        cutoff_ms: float,
-        candidate: Optional[Callable[[str], bool]] = None,
-    ) -> int:
-        """Delete unreachable files under `prefix` last modified before cutoff_ms.
-        `candidate` restricts which listed paths are considered at all. A symbolic link to
-        a kept file is kept, because deleting a path deletes the file it resolves to."""
-        deleted_count = 0
-        resolve = self.storage.path_resolver()
-
-        def kept(path: str) -> bool:
-            return path in reachable_set or protection.covers(path)
-
+    def _delete(self, path: str) -> bool:
         try:
-            all_files = self.storage.list_files_with_mtime(prefix)
+            self.storage.delete_file(path)
+            return True
+        except Exception as e:  # noqa: BLE001 - the next collection tries again
+            logger.warning(f"Failed to delete {path}: {e}")
+            return False
+
+
+class _Run:
+    """What one collection knows about the table: markers, intents and reachable files."""
+
+    def __init__(self, collector: GarbageCollector, gc_start_ms: float, inflight_timeout_ms: int):
+        self.collector = collector
+        self.storage = collector.storage
+        self.gc_start_ms = gc_start_ms
+        self.inflight_timeout_ms = inflight_timeout_ms
+        self.resolve = self.storage.path_resolver()
+        self.reachable = Reachability(collector.file_manager)
+        self.protection = Protection()
+        self._read_markers()
+
+    def _read_markers(self) -> None:
+        found = load_protection(self.storage, self.inflight_timeout_ms, self.gc_start_ms)
+        self.protection.names |= found.names
+        self.protection.paths |= found.paths | {self.resolve(path) for path in found.paths}
+
+    def look_again(self) -> None:
+        """Read the markers, and then the metadata if there is a newer version."""
+        self._read_markers()
+        manager = self.collector.metadata_manager
+        metadata = manager.refresh()
+        if metadata is None:
+            raise GarbageCollectionAborted("Aborting GC: the table metadata has disappeared")
+        self.reachable.add_current(metadata)
+
+    def _kept(self, path: str) -> bool:
+        """Whether `path`, or the file a symbolic link at `path` resolves to, is kept."""
+        return any(
+            name in self.reachable.data_files or self.protection.covers(name)
+            for name in (path, self.resolve(path))
+        )
+
+    def delete_data_files(self, listing: List[Tuple[str, float]], cutoff_ms: float) -> int:
+        """Delete the data files that nobody needs. Returns how many were deleted."""
+        candidates = [path for path, mtime in listing if mtime * 1000 < cutoff_ms and not self._kept(path)]
+        deleted = 0
+        for start in range(0, len(candidates), MAX_PATHS_PER_INTENT):
+            batch = candidates[start : start + MAX_PATHS_PER_INTENT]
+            window = DeletionWindow()
+            intent = self._announce(batch)
+            try:
+                self.look_again()
+            except BaseException:
+                self.collector._delete(intent)
+                raise
+            gone, settled = self._delete_within(window, [path for path in batch if not self._kept(path)])
+            deleted += gone
+            if settled:
+                self.collector._delete(intent)
+        self._remove_expired_intents()
+        if deleted:
+            logger.info(f"Deleted {deleted} orphan file(s) under data")
+        return deleted
+
+    def _announce(self, paths: List[str]) -> str:
+        try:
+            return write_intent(self.storage, {name for path in paths for name in (path, self.resolve(path))})
         except Exception as e:
             raise GarbageCollectionAborted(
-                f"Aborting GC: cannot list files under {prefix}: {e}"
+                f"Aborting GC: cannot write a deletion intent under {INTENT_PATH}: {e}. "
+                f"{len(paths)} or more orphan data files were not deleted."
             ) from e
 
-        for file_rel_path, mtime in all_files:
-            norm_path = self._normalize_path(file_rel_path)
+    def _delete_within(self, window: DeletionWindow, paths: List[str]) -> Tuple[int, bool]:
+        """Delete `paths` while `window` is open. Returns how many are gone, and whether no
+        request can still be on its way."""
+        if not paths:
+            return 0, True
+        try:
+            self.storage.delete_files(paths, guard=window)
+            return len(paths), True
+        except DeletionWindowClosed:
+            return self._stop_deleting(paths)
+        except Exception as e:  # noqa: BLE001 - one file must not keep the others
+            logger.warning(f"Could not delete {len(paths)} files at once, deleting one by one: {e}")
+        gone = 0
+        settled = True
+        for path in paths:
+            try:
+                self.storage.delete_files([path], guard=window)
+                gone += 1
+            except DeletionWindowClosed:
+                return self._stop_deleting(paths)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Failed to delete orphan {path}: {e}")
+                settled = settled and (self.storage.atomic_write_failures or is_permanent_s3_error(e))
+        return gone, settled
 
-            # Independent guard against the #45 class of bug: a listed path that
-            # escapes the table root can never be matched against the reachable
-            # set, so every live file would look like an orphan. Abort rather
-            # than delete on a path we cannot classify (fail closed).
-            if not norm_path or norm_path == ".." or norm_path.startswith("../") or "/../" in norm_path:
-                raise GarbageCollectionAborted(
-                    f"Aborting GC: storage listing under '{prefix}' returned a path outside "
-                    f"the table root ({file_rel_path!r}). Reachability cannot be determined."
-                )
+    def _stop_deleting(self, paths: List[str]) -> Tuple[int, bool]:
+        logger.warning("This collection was suspended or takes too long; the next one deletes the other files")
+        return len(self.storage.missing_files(paths)), self.storage.atomic_write_failures
 
-            if candidate is not None and not candidate(norm_path):
-                continue
-            if not kept(norm_path) and not kept(resolve(norm_path)):
-                # Potential orphan. Its age comes from the listing (#77) and is
-                # compared against the GC start clock.
-                try:
-                    if mtime * 1000 < cutoff_ms:
-                        # Per-file detail at DEBUG: a sweep over a large table
-                        # would otherwise emit one INFO line per object. The
-                        # summary below stays at INFO.
-                        logger.debug(f"Deleting orphan file: {file_rel_path}")
-                        self.storage.delete_file(file_rel_path)
-                        deleted_count += 1
-                except Exception as e:
-                    # Failing to delete one orphan is not dangerous (nothing
-                    # live is at risk); log and continue.
-                    logger.warning(f"Failed to process potential orphan {file_rel_path}: {e}")
+    def _remove_expired_intents(self) -> None:
+        """Remove the intents of collections that were killed (#109)."""
+        for path, mtime in self.collector._list(INTENT_PATH):
+            if mtime * 1000 < self.gc_start_ms - INTENT_LIFETIME_SECONDS * 1000:
+                self.collector._delete(path)
 
-        if deleted_count:
-            logger.info(f"Deleted {deleted_count} orphan file(s) under {prefix}")
-        return deleted_count
+    def delete_manifests(self, listing: List[Tuple[str, float]], cutoff_ms: float) -> int:
+        """Delete the manifests and manifest lists that nobody needs."""
+        candidates = [
+            path for path, mtime in listing
+            if mtime * 1000 < cutoff_ms and self.collector.is_manifest_candidate(path)
+        ]
+        kept = self._kept_manifest
+        if all(kept(path) for path in candidates):
+            return 0
+        window = DeletionWindow()
+        self.look_again()
+        deleted, _settled = self._delete_within(window, [path for path in candidates if not kept(path)])
+        if deleted:
+            logger.info(f"Deleted {deleted} orphan manifest(s)")
+        return deleted
 
-    @staticmethod
-    def _normalize_path(path: str) -> str:
-        """Table-relative form of a manifest entry or a storage listing.
-
-        Both sources are already table-relative ('/data/x' Iceberg-style, or
-        'data/x' from list_files); the ONLY transformation is dropping the leading
-        slash and unifying separators. table_path is deliberately NOT stripped as
-        a string prefix (#56).
-        """
-        return path.replace("\\", "/").lstrip("/")
+    def _kept_manifest(self, path: str) -> bool:
+        return any(
+            name in self.reachable.manifests or name in self.reachable.manifest_lists or self.protection.covers(name)
+            for name in (path, self.resolve(path))
+        )

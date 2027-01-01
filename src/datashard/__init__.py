@@ -26,6 +26,7 @@ from .data_structures import (
     SortOrder,
     TableMetadata,
 )
+from .exceptions import GarbageCollectionConflict, LockTimeoutError
 from .filters import FilterExpression, FilterOp, parse_filter_dict
 from .garbage_collector import GarbageCollectionAborted
 from .iceberg import DataFile, FileFormat, create_table, load_table
@@ -79,6 +80,8 @@ __all__ = [
     "SchemaMismatchError",
     "CorruptDataError",
     "GarbageCollectionAborted",
+    "GarbageCollectionConflict",
+    "LockTimeoutError",
     "__version__",
     "__author__",
 ]

@@ -4,7 +4,6 @@ Split out of transaction.py for the 500-line file cap (#71); the read path lives
 in table_scan.py.
 """
 
-import time
 from typing import Any, Dict, List, Optional
 
 from .compaction import _CompactionMixin
@@ -251,7 +250,7 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
             not bytes freed).
         """
         if older_than_ms is None and retain_last is None:
-            older_than_ms = int(time.time() * 1000) - DEFAULT_SNAPSHOT_MAX_AGE_MS
+            older_than_ms = self.storage.now_ms() - DEFAULT_SNAPSHOT_MAX_AGE_MS
         before = len(self.snapshots())
         with self.new_transaction() as tx:
             tx.expire_snapshots(older_than_ms=older_than_ms, retain_last=retain_last)
@@ -279,7 +278,7 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
         """Rewrite the metadata so its recorded location is where the table lives
         NOW (after a move / bucket rename). datashard reads a moved table anyway;
         this makes foreign readers work without allow_moved_paths (#87)."""
-        from .migrate import relocate_table
+        from .relocate import relocate_table
 
         return relocate_table(self)
 
