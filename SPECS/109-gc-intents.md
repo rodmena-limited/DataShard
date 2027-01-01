@@ -30,6 +30,8 @@
 - [REQ-17] When the collector has removed a file on local storage, the collector shall compare the time of the directory with its own clock.
 - [REQ-18] If an announced file is already gone, then the collector shall not read the time of its directory.
   - Why: both clocks of a paused virtual machine stand still, and the rest of a batch of 1,000 files was deleted after the pause.
+- [REQ-19] While clients of 0.11.3 and 0.12.0 append to one table, the collector of 0.12.0 shall keep the files of each confirmed append.
+  - Why: consumers upgrade one process at a time, collectors first.
 
 ## SYNTHESIS
 
@@ -70,3 +72,4 @@
 - [ ] REQ-16: not verified yet
 - [ ] REQ-17: not verified yet
 - [ ] REQ-18: not verified yet
+- [ ] REQ-19: not verified yet

@@ -93,6 +93,22 @@ jobs:
       - name: contention
         run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=60 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
 
+  mixed:
+    name: "Clients of 0.11.3 and of this version on one table"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 20
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
+      - name: both versions write to one table
+        run: AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
+
   interrupts:
     name: "An interrupt at every third instruction of a commit"
     needs: [lint]
