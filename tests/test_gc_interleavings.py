@@ -16,6 +16,7 @@ import pytest
 
 from datashard import (
     Schema,
+    attempt_files,
     create_table,
     garbage_collector as gc_module,
     gc_intents,
@@ -161,8 +162,13 @@ def _without_reading_intents(monkeypatch):
     monkeypatch.setattr(inflight_markers, "wait_until_unannounced", lambda *a: None)
 
 
-def _with_the_old_marker_kept(monkeypatch):
+def _without_the_first_claim(monkeypatch):
     monkeypatch.setattr(inflight_markers._InflightMixin, "_claim_old_files", lambda self, paths: None)
+
+
+def _with_the_old_marker_kept(monkeypatch):
+    _without_the_first_claim(monkeypatch)
+    monkeypatch.setattr(attempt_files.AttemptFiles, "need_protection", lambda self: False)
 
 
 @pytest.mark.parametrize("writer, sabotage", [
@@ -182,6 +188,14 @@ def test_leaving_out_a_step_loses_a_file(base, tmp_path, monkeypatch, writer, sa
         if losses:
             return
     pytest.fail("no schedule lost a file, so these schedules prove nothing")
+
+
+def test_a_claim_right_before_the_commit_is_enough(base, tmp_path, monkeypatch):
+    _without_the_first_claim(monkeypatch)
+    schedules = list(_all_schedules(base, tmp_path, monkeypatch, _commit_long_open))
+    outcomes, losses = _explore(base, tmp_path, monkeypatch, _commit_long_open, schedules[::7])
+    assert losses == [], (len(losses), losses[0])
+    assert outcomes.get("committed"), outcomes
 
 
 @pytest.mark.parametrize("writer", WRITERS)
