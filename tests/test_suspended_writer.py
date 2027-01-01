@@ -3,17 +3,25 @@ A writer that is suspended for hours inside a commit, while other writers commit
 collection runs (#107, #109).
 """
 import errno
-import glob
 import os
 import threading
-import time
 
 import pytest
 
 from datashard import AmbiguousCommitError, Schema, create_table, gc_intents, load_table
 from datashard.storage_clock import StorageClock
 
-from .commit_helpers import NoLock, others_commit_and_collect, raise_on, rows_of, stall
+from .commit_helpers import (
+    NoLock,
+    collect_after,
+    lose_a_data_file_in_the_create,
+    make_older,
+    others_commit_and_collect,
+    raise_on,
+    rows_of,
+    stall,
+    suspend_until,
+)
 
 SCHEMA = Schema(schema_id=1, fields=[{"id": 1, "name": "id", "type": "long", "required": True}])
 
@@ -23,12 +31,6 @@ def table(tmp_path):
     table = create_table(str(tmp_path / "t"), SCHEMA)
     table.append_records([{"id": 1}])
     return table
-
-
-def _suspend_until(monkeypatch, hours):
-    """Let `hours` pass for this process, while its CLOCK_MONOTONIC stood still."""
-    real = time.time
-    monkeypatch.setattr("datashard.elapsed.time.time", lambda: real() + hours * 3600)
 
 
 @pytest.mark.parametrize("kind", ["rows", "metadata"])
@@ -49,18 +51,6 @@ def test_a_stalled_writer_notices_that_fewer_versions_are_kept_now(table, monkey
     assert fired == ["metadata/v3.metadata.json"]
 
 
-def _make_older(table, hours):
-    for path in glob.glob(table.table_path + "/**", recursive=True):
-        if os.path.isfile(path):
-            then = os.path.getmtime(path) - hours * 3600
-            os.utime(path, (then, then))
-
-
-def _collect_after(table, hours):
-    _make_older(table, hours)
-    return load_table(table.table_path).garbage_collect()
-
-
 @pytest.mark.parametrize("hours, collected", [(20, 0), (25, 1)])
 def test_a_writer_that_was_suspended_before_the_create(table, monkeypatch, hours, collected):
     """Collectors ignore markers after 24 hours."""
@@ -68,8 +58,8 @@ def test_a_writer_that_was_suspended_before_the_create(table, monkeypatch, hours
 
     def encode(metadata):
         if not deleted:
-            deleted.append(_collect_after(table, hours)["data_files"])
-            _suspend_until(monkeypatch, hours)
+            deleted.append(collect_after(table, hours)["data_files"])
+            suspend_until(monkeypatch, hours)
         return real(metadata)
 
     monkeypatch.setattr(table.metadata_manager, "encode_metadata", encode)
@@ -94,8 +84,8 @@ def test_a_writer_that_was_suspended_inside_the_create(table, monkeypatch, hours
 
     def create(path, content):
         if not deleted:
-            deleted.append(_collect_after(table, hours)["data_files"])
-            _suspend_until(monkeypatch, hours)
+            deleted.append(collect_after(table, hours)["data_files"])
+            suspend_until(monkeypatch, hours)
         return real(path, content)
 
     monkeypatch.setattr(table.storage, "create_exclusive", create)
@@ -119,8 +109,8 @@ def test_a_version_without_files_that_others_built_on_is_reported_as_unknown(tab
     def create(path, content):
         if not fired:
             fired.append(path)
-            _collect_after(table, 25)
-            _suspend_until(monkeypatch, 25)
+            collect_after(table, 25)
+            suspend_until(monkeypatch, 25)
         if path.endswith("v4.metadata.json"):
             raise OSError("injected")
         return real(path, content)
@@ -137,7 +127,7 @@ def test_an_unreadable_hint_after_a_stall(table, monkeypatch):
 
     def meanwhile():
         added.extend(others_commit_and_collect(table, 14))
-        _suspend_until(monkeypatch, 2)
+        suspend_until(monkeypatch, 2)
         for method in ("read_file", "write_file"):
             _break_hint(table, monkeypatch, method)
 
@@ -187,7 +177,7 @@ def test_a_commit_that_others_built_on_is_recognised(table, monkeypatch, kind):
             other = load_table(table.table_path)
             for i in range(others):
                 other.append_records([{"id": 100 + i}])
-            _suspend_until(monkeypatch, 2)
+            suspend_until(monkeypatch, 2)
 
     monkeypatch.setattr(table.storage, "create_exclusive", create)
     if kind == "rows":
@@ -230,7 +220,7 @@ def test_a_commit_whose_version_was_superseded_and_collected(table, monkeypatch,
 
     def meanwhile():
         added.extend(others_commit_and_collect(table, 14))
-        _suspend_until(monkeypatch, hours)
+        suspend_until(monkeypatch, hours)
 
     _after_the_create(table, monkeypatch, meanwhile, error(errno.EIO, "injected"))
     if error is OSError:
@@ -286,8 +276,8 @@ def test_a_commit_whose_files_were_rewritten_and_collected(table, monkeypatch, s
             other.rewrite_data_files(min_input_files=2)
             if snapshot == "expired":
                 other.expire_snapshots(retain_last=1)
-            collected.append(_collect_after(table, 30)["data_files"])
-            _suspend_until(monkeypatch, 30)
+            collected.append(collect_after(table, 30)["data_files"])
+            suspend_until(monkeypatch, 30)
 
     monkeypatch.setattr(table.storage, "create_exclusive", create)
     assert table.append_records([{"id": 2}]) is True
@@ -340,8 +330,8 @@ def test_a_writer_resumes_while_a_collector_deletes_its_manifests(table, monkeyp
         return delete_files(paths, guard=guard)
 
     monkeypatch.setattr(collector.storage, "delete_files", delete_after_the_writer)
-    _make_older(table, 25)
-    _suspend_until(monkeypatch, 25)
+    make_older(table, 25)
+    suspend_until(monkeypatch, 25)
     collector.garbage_collect()
     resumed.set()
     thread.join(60)
@@ -365,7 +355,7 @@ def test_a_writer_whose_host_was_paused(table, monkeypatch, moment, hours, colle
     deleted = []
 
     def pause():
-        deleted.append(_collect_after(table, hours)["data_files"])
+        deleted.append(collect_after(table, hours)["data_files"])
         _storage_runs_ahead(monkeypatch, hours)
 
     tx = table.new_transaction().begin()
@@ -394,30 +384,8 @@ def test_a_writer_whose_host_was_paused(table, monkeypatch, moment, hours, colle
 
 # ------------------------------------------------------------------ a version that is taken back
 
-def _lose_a_data_file_in_the_create(table, monkeypatch, then=lambda: None):
-    """The version is stored after its data file has been deleted. `then` runs before the writer
-    looks at the table again."""
-    table.metadata_manager.lock_provider = NoLock()
-    real, fired = table.storage.create_exclusive, []
-
-    def create(path, content):
-        if fired:
-            return real(path, content)
-        fired.append(path)
-        known = {p.lstrip("/") for p in (f.file_path for f in load_table(table.table_path)._get_all_data_files())}
-        for name in os.listdir(f"{table.table_path}/data"):
-            if f"data/{name}" not in known:
-                os.remove(f"{table.table_path}/data/{name}")
-        _suspend_until(monkeypatch, 25)
-        real(path, content)
-        then()
-
-    monkeypatch.setattr(table.storage, "create_exclusive", create)
-    return fired
-
-
 def test_an_interrupt_after_the_version_was_taken_back(table, monkeypatch):
-    _lose_a_data_file_in_the_create(table, monkeypatch)
+    lose_a_data_file_in_the_create(table, monkeypatch)
     raise_on(table.metadata_manager, monkeypatch, "_advance_hint", lambda version: version == 4, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt) as caught:
         table.append_records([{"id": 2}])
@@ -427,7 +395,7 @@ def test_an_interrupt_after_the_version_was_taken_back(table, monkeypatch):
 
 
 def test_a_lost_answer_while_the_version_is_taken_back(table, monkeypatch):
-    _lose_a_data_file_in_the_create(table, monkeypatch)
+    lose_a_data_file_in_the_create(table, monkeypatch)
     raise_on(
         table.storage, monkeypatch, "create_exclusive", lambda p: p.endswith("v4.metadata.json"),
         OSError("no answer"), after=True,
@@ -439,7 +407,7 @@ def test_a_lost_answer_while_the_version_is_taken_back(table, monkeypatch):
 
 
 def test_a_change_of_the_properties_survives_when_the_version_before_it_is_taken_back(table, monkeypatch):
-    _lose_a_data_file_in_the_create(
+    lose_a_data_file_in_the_create(
         table, monkeypatch, lambda: load_table(table.table_path).set_properties({"owner": "other"})
     )
     with pytest.raises(FileNotFoundError) as caught:
@@ -454,7 +422,7 @@ def test_a_change_of_the_properties_survives_when_the_version_before_it_is_taken
 
 
 def test_rows_that_others_added_to_a_version_without_files_are_not_taken_back(table, monkeypatch):
-    _lose_a_data_file_in_the_create(
+    lose_a_data_file_in_the_create(
         table, monkeypatch, lambda: load_table(table.table_path).append_records([{"id": 9}])
     )
     with pytest.raises(AmbiguousCommitError, match="other writers have built version 4 on it") as caught:
@@ -468,12 +436,13 @@ def test_the_snapshot_before_it_was_expired_by_another_writer(table, monkeypatch
     earlier = [f"{table.table_path}/{f.file_path.lstrip('/')}" for f in table._get_all_data_files()]
 
     def then():
-        load_table(table.table_path).expire_snapshots(retain_last=1)
+        load_table(table.table_path).expire_snapshots(retain_last=1, compact_manifests=False)
+        assert len(load_table(table.table_path).snapshots()) == 1
         if files_of_the_base == "missing":
             for path in earlier:
                 os.remove(path)
 
-    _lose_a_data_file_in_the_create(table, monkeypatch, then)
+    lose_a_data_file_in_the_create(table, monkeypatch, then)
     if files_of_the_base == "missing":
         with pytest.raises(AmbiguousCommitError, match="the snapshot before it has expired") as caught:
             table.append_records([{"id": 2}])
@@ -494,7 +463,7 @@ def test_other_changes_of_a_transaction_whose_rows_are_taken_back(table, monkeyp
         if built_on:
             load_table(table.table_path).set_properties({"owner": "other"})
 
-    _lose_a_data_file_in_the_create(table, monkeypatch, then)
+    lose_a_data_file_in_the_create(table, monkeypatch, then)
     tx = table.new_transaction().begin()
     tx.append_data([{"id": 2}])
     tx.set_properties({"load.day": "2027-01-01"})

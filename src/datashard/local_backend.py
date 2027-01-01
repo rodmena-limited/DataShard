@@ -12,7 +12,6 @@ import os
 import posixpath
 import tempfile
 import time
-import uuid
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .disk_utils import (
@@ -339,19 +338,28 @@ class LocalStorageBackend(StorageBackend):
 
     def is_reserved(self, path: str) -> bool:
         full_path = self._resolve_path(path)
-        return _size_or_none(full_path) == 0 and self._lacks_hard_links(full_path)
+        return _size_or_none(full_path) == 0 and self._lacks_hard_links(os.path.dirname(full_path))
 
     @staticmethod
-    def _lacks_hard_links(existing: str) -> bool:
-        """Whether the filesystem of the file `existing` refuses hard links. Not known, and False,
-        where this process may not write."""
-        name = f"{TEMP_PREFIX}{uuid.uuid4().hex}.link"
-        probe = os.path.join(os.path.dirname(existing), name)
+    def _lacks_hard_links(directory: str) -> bool:
+        """Whether the filesystem of `directory` refuses hard links. Not known, and False, where
+        this process may not write.
+
+        Asked with a file of its own: Linux can refuse a link to a file of another user.
+        """
         try:
-            os.link(existing, probe)
+            descriptor, own = tempfile.mkstemp(dir=directory, prefix=TEMP_PREFIX, suffix=".link")
+        except OSError:
+            return False
+        os.close(descriptor)
+        second = f"{own}.2"
+        try:
+            os.link(own, second)
         except OSError as e:
             return e.errno in _NO_HARD_LINKS and e.errno != errno.EACCES
-        _remove_quietly(probe)
+        finally:
+            _remove_quietly(own)
+            _remove_quietly(second)
         return False
 
     @property
@@ -453,9 +461,11 @@ class LocalStorageBackend(StorageBackend):
         for path in paths:
             if guard is not None:
                 guard()
+            full_path = self._resolve_path(path)
+            existed = os.path.exists(full_path)
             self.delete_file(path)
-            if guard is not None:
-                self._notice_a_pause(os.path.dirname(self._resolve_path(path)))
+            if existed and guard is not None:
+                self._notice_a_pause(os.path.dirname(full_path))
         return True
 
     def _notice_a_pause(self, directory: str) -> None:

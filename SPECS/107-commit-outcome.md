@@ -31,12 +31,19 @@
 - [REQ-17] If the created version is missing and a newer version names its snapshot, then the transaction shall report success.
   - Why: garbage collection had deleted the superseded version during a pause. An interrupt then reported `not_committed`, and the rollback deleted files that the table used.
 - [REQ-18] If the created version is missing and the newest version does not show its owner, then the transaction shall raise `AmbiguousCommitError` and keep its files.
-- [REQ-19] If files of the created version are missing and no snapshot of the newest version names them, then the transaction shall report success.
+- [REQ-19] If no snapshot names the missing files and the next snapshot was built on this commit, then the transaction shall report success.
   - Why: other writers had rewritten the files, expired the snapshot and collected the originals. The transaction reported `unknown` for rows that were in the table.
 - [REQ-20] If another writer has expired the snapshot before the version of REQ-11, then the next version shall contain that earlier snapshot again.
   - Why: the only snapshot left was the one without files.
 - [REQ-21] If other changes of the transaction stay in the version of REQ-11, then the transaction shall raise `AmbiguousCommitError` and name these changes.
   - Why: a changed property stayed in the table although the transaction reported `not_committed`.
+- [REQ-22] If no snapshot names the missing files and the kept versions do not show REQ-19, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+  - Why: an operator had deleted the snapshot whose files were missing. The transaction reported success for a row that was not in the table.
+- [REQ-23] If the first append brought the schema of the table, then the next version of REQ-11 shall not contain that schema.
+  - Why: the schema stayed after the revert, and an append with another schema was refused.
+- [REQ-24] The next version of REQ-11 shall not name a parent snapshot that the version does not contain.
+- [REQ-25] If the create fails on local storage within 5 minutes and the versions cannot be listed, then the transaction shall report `not_committed`.
+  - Why: garbage collection cannot have deleted the version in that time, see REQ-10.
 
 ## SYNTHESIS
 
@@ -82,3 +89,7 @@
 - [ ] REQ-19: not verified yet
 - [ ] REQ-20: not verified yet
 - [ ] REQ-21: not verified yet
+- [ ] REQ-22: not verified yet
+- [ ] REQ-23: not verified yet
+- [ ] REQ-24: not verified yet
+- [ ] REQ-25: not verified yet

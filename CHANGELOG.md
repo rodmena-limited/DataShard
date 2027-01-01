@@ -97,6 +97,10 @@ and upgrade them together.
   writers that commit during the pause, for example on a shared filesystem whose lock does not reach
   all hosts. When they had replaced and collected the version of the suspended writer, that writer
   took its commit for a failed one.
+- **The rows of a writer that was suspended for more than a day could be lost, with its commit
+  reported as done and the table unreadable (#107).** Garbage collection had taken its files for
+  abandoned. The writer now takes that commit back, or reports `unknown` if others have changed the
+  table since.
 - **An interrupt could leave the table lock held until the process ended (#108).**
 - **Garbage collection could delete a file while a transaction was committing it (#109).** This
   concerned files passed to `append_files()` and transactions that stayed open for more than 24
@@ -132,8 +136,8 @@ and upgrade them together.
 - Exceptions raised during a commit have the attribute `commit_outcome` with the value `committed`,
   `not_committed` or `unknown`.
 - `GarbageCollectionConflict` and `LockTimeoutError` can be imported from `datashard`.
-- `docs/operating.rst` describes garbage collection next to running writers, failed commits, forks and
-  clocks.
+- `docs/operating.rst` describes garbage collection next to running writers, failed commits, forks,
+  clocks, and the repair of a damaged metadata version. The error for such a version names its file.
 
 @@VERIFIED@@
 
