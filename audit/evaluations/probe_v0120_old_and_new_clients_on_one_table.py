@@ -60,7 +60,13 @@ def make_older(path):
                 continue
 
 
-def maintain(path, stop, age, deleted):
+def set_clock_ahead(table):
+    """S3 sets the time of an object, so the collector gets a clock that is 2 hours ahead."""
+    clock = table.storage.clock_ms
+    table.storage.clock_ms = lambda: clock() + HOURS * 3_600_000
+
+
+def maintain(kind, path, stop, deleted):
     """Expire and collect until `stop`. The files become 2 hours older in some rounds, so a
     collection finds files to delete. Markers stay well below their limit of 24 hours."""
     from datashard import load_table
@@ -69,8 +75,10 @@ def maintain(path, stop, age, deleted):
     while not stop.wait(1.0):
         table = load_table(path)
         table.expire_snapshots(retain_last=20)
-        if age and rounds < AGINGS:
+        if rounds < AGINGS and kind == "local":
             make_older(path)
+        elif rounds < AGINGS:
+            set_clock_ahead(table)
         deleted.update(table.garbage_collect())
         rounds += 1
     deleted["rounds"] = rounds
@@ -86,7 +94,7 @@ def differences(confirmed, refused, present):
     )
 
 
-def run(kind, path, age):
+def run(kind, path):
     from datashard import create_table
 
     create_table(path, H.simple_schema())
@@ -97,7 +105,7 @@ def run(kind, path, age):
 
     def maintenance():
         try:
-            maintain(path, stop, age, deleted)
+            maintain(kind, path, stop, deleted)
         except Exception as e:  # noqa: BLE001 - reported
             failures.append(f"{type(e).__name__}: {e}")
 
@@ -120,7 +128,7 @@ def run(kind, path, age):
     H.report(f"{kind}-no-append-fails", not errors, f"{len(errors)} of {2 * WRITERS * APPENDS} failed {errors[:3]}")
     files = deleted["data_files"] + deleted["manifest_files"]
     H.report(
-        f"{kind}-maintenance", not failures and deleted["rounds"] > 0 and (files > 0 or not age),
+        f"{kind}-maintenance", not failures and files > 0,
         f"{deleted['rounds']} rounds deleted {files} data files and manifests, {failures[:2]}",
     )
 
@@ -133,11 +141,11 @@ def main():
     H.report("the-comparison-finds-differences", found == ([3], [2], [9]), f"{found}")
     H.local_env()
     H.quiet_logs()
-    run("local", os.path.join(tempfile.mkdtemp(prefix="audit_mixed_"), "t"), age=True)
+    run("local", os.path.join(tempfile.mkdtemp(prefix="audit_mixed_"), "t"))
     if H.s3_env("audit-mixed") is None:
         H.skip("s3", "no moto server")
     else:
-        run("s3", "mixed", age=False)
+        run("s3", "mixed")
     H.finish()
 
 
