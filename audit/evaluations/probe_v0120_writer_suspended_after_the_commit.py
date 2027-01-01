@@ -53,7 +53,7 @@ def row(number):
 def make_older(path):
     for name in glob.glob(path + "/**", recursive=True) + glob.glob(path + "/metadata/inflight/*"):
         if os.path.isfile(name):
-            then = time.time() - HOURS * 3600
+            then = os.path.getmtime(name) - HOURS * 3600
             os.utime(name, (then, then))
 
 

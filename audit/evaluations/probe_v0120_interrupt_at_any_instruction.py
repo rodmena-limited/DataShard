@@ -60,7 +60,10 @@ def lose_the_first_race(table, path):
 
 
 def append(path, stop_at, race):
-    """(what the append reported, instructions it ran)"""
+    """(what the append reported, instructions it ran)
+
+    Python 3.12 reports instructions only if a frame asked for them before settrace().
+    """
     table, count, fired = load_table(path), 0, False
     if race:
         lose_the_first_race(table, path)
@@ -77,6 +80,7 @@ def append(path, stop_at, race):
                 raise Interrupt
         return trace
 
+    sys._getframe().f_trace_opcodes = True
     sys.settrace(trace)
     try:
         table.append_records([{"id": 2}])
