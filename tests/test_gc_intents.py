@@ -388,6 +388,16 @@ def test_a_collection_that_is_suspended_between_two_deletes_stops(base, monkeypa
     assert _rows(root) == [1, 2, 2, 2]
 
 
+def test_a_file_that_is_gone_already_does_not_move_the_clock(base):
+    """The time of the directory is then an old one, possibly of a clock that was ahead."""
+    root, _data_file = base
+    storage = load_table(str(root)).storage
+    later = time.time() + 3 * HOUR
+    os.utime(root / "data", (later, later))
+    storage.delete_files(["data/gone.parquet"], guard=lambda: None)
+    assert abs(storage.known_clock_ms() / 1000 - time.time()) < 5
+
+
 def test_the_intent_of_a_running_collection_stays(base):
     root, _data_file = base
     path = _leave_intent(root, ["data/gone.parquet"], hours=0.5)

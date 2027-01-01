@@ -221,7 +221,7 @@ class MetadataManager(_VersionHintMixin):
         next_version = version + 1
         self._append_metadata_log(new_metadata, base_metadata, metadata_file_name(version))
         try:
-            publish_version(self, next_version, new_metadata, base_metadata, hint_state, started, outcome)
+            publish_version(self, next_version, new_metadata, current, hint_state, started, outcome)
         except ConcurrentModificationException:
             self._heal_after_conflict(version)
             raise
@@ -355,7 +355,13 @@ class MetadataManager(_VersionHintMixin):
         self.storage.write_json(path, self._metadata_to_dict(metadata))
 
     def _read_metadata_file(self, path: str) -> TableMetadata:
-        doc = self.storage.read_json(path)
+        try:
+            doc = self.storage.read_json(path)
+        except ValueError as e:
+            raise ValueError(
+                f"{self.table_path}/{path} is damaged: {e}. Restore this file from a backup, or see "
+                f"'A damaged metadata version' in docs/operating.rst"
+            ) from e
         if is_legacy_document(doc):
             self._raise_legacy(f"snake_case document {path}")
         metadata = self._dict_to_metadata(doc)

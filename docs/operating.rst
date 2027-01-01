@@ -314,8 +314,9 @@ whether the rows are in the table.
 * ``"not_committed"``: the rows are not in the table and the files of the transaction were
   removed. The append can be repeated.
 * ``"unknown"``: the storage did not say whether it stored the new version, or a disk error came
-  after the version was stored. The files are kept. Read the table to see whether the rows
-  arrived before you repeat the append.
+  after the version was stored. It also happens when the process was suspended for hours during the
+  commit and the table does not show any more what became of it. The files are kept. Read the
+  table to see whether the rows arrived before you repeat the append.
 
 An interrupt can also arrive just outside the commit, and the exception then lacks the attribute.
 Treat that like ``"unknown"``.
@@ -336,6 +337,25 @@ after the commit.
 
 A writer that cannot get the table lock raises :class:`~datashard.LockTimeoutError`, which is a
 ``TimeoutError``. Nothing was committed in that case.
+
+A damaged metadata version
+--------------------------
+
+A version file in ``metadata/`` can be damaged from outside, for example by a restore that stopped
+halfway. If it is the newest one, opening the table raises a ``ValueError`` that names the file.
+Restore that file from a backup.
+
+If you have no copy of it, the table can go back to the version before. The rows of the damaged
+version's commit are then no longer in the table.
+
+1. Stop the writers and ``garbage_collect()``.
+2. Move the damaged file out of ``metadata/``.
+3. Write the number of the version before it into ``metadata/version-hint.text``. If
+   ``v8.metadata.json`` was damaged, the content is ``7``.
+4. Run ``datashard verify <table>``.
+
+The data files of that commit are still in ``data/``. Copy them before the next
+``garbage_collect()``, which deletes files that no snapshot names.
 
 Processes that fork
 -------------------

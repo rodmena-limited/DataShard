@@ -163,13 +163,19 @@ class _Attempt:
         """Whether the version, which is missing, was this commit and has been collected since.
         False if it was never stored.
 
-        Garbage collection deletes only versions that a newer one has replaced.
+        Garbage collection deletes only versions that a newer one has replaced, and needs at
+        least STALL_SECONDS for that.
 
         Raises:
             ConcurrentModificationException: another writer had committed the version.
             AmbiguousCommitError: the newest version does not show who did.
         """
-        head = self.newest_version()
+        try:
+            head = self.newest_version()
+        except AmbiguousCommitError:
+            if self.started.seconds() <= STALL_SECONDS:
+                return False
+            raise
         if head == self.version:
             return False
         try:
@@ -196,7 +202,8 @@ class _Attempt:
 
         The create also succeeds when garbage collection has deleted a version that another
         writer committed under this number, or files that this document names. Both need a
-        long attempt.
+        long attempt. The newest version is read after the files were looked for, so it shows
+        what has replaced them.
         """
         if self.is_reverted():
             raise self.reverted()
@@ -204,12 +211,17 @@ class _Attempt:
         late = self.started.seconds() > STALL_SECONDS
         unprotected = files is not None and files.need_protection()
         if late or unprotected:
+            gone = files.gone() if files is not None and unprotected else set()
             head = self.newest_version()
             current = self.check_owner(head, late) if head > self.version else None
-            if files is not None and unprotected:
-                gone = files.gone()
-                if gone and (current is None or files.are_named(gone, current)):
+            if files is not None and gone:
+                if current is None or files.are_named(gone, current):
                     self.revert()
+                elif not self.was_built_on(head):
+                    raise AmbiguousCommitError(
+                        f"Garbage collection deleted files of version {self.version}, and no snapshot names them "
+                        f"any more. The versions up to {head} do not show that another commit replaced the rows"
+                    )
         if self.advance_hint:
             hinted = self.manager._advance_hint(self.version, known=self.hint_state)
             if hinted is not None and hinted > self.version:
@@ -283,6 +295,24 @@ class _Attempt:
                 return bool(entry.get("timestamp-ms") == self.metadata.last_updated_ms)
         return None
 
+    def was_built_on(self, head: int) -> bool:
+        """Whether the snapshot that followed this commit's was a new one, added on top of it.
+        False if it was an earlier one, or if a version up to `head` cannot be read."""
+        own = self.own_snapshot()
+        if own is None:
+            return False
+        for version in range(self.version + 1, head + 1):
+            try:
+                later = self.manager._read_metadata_file(self.path_of(version))
+            except Exception as e:  # noqa: BLE001 - reported as unknown by the caller
+                logger.warning(f"{self.manager.table_path}: version {version} cannot be read: {e}")
+                return False
+            if later.current_snapshot_id != own.snapshot_id:
+                number = own.sequence_number or 0
+                current = (s for s in later.snapshots if s.snapshot_id == later.current_snapshot_id)
+                return any((s.sequence_number or 0) > number for s in current)
+        return False
+
     def discard(self) -> None:
         try:
             self.storage.delete_file(self.path)
@@ -337,6 +367,8 @@ class _Attempt:
 
     def without_own_snapshot(self, head: int) -> "TableMetadata":
         """The document that follows version `head` and no longer has the snapshot of this attempt."""
+        from .snapshot_manager import repoint_parents_to_surviving_ancestors
+
         if head == self.version:
             latest = self.metadata
             undone = deepcopy(self.base)
@@ -352,6 +384,8 @@ class _Attempt:
                 undone.snapshots[:0] = self.expired_snapshot(before)
                 undone.snapshot_log.extend(e for e in self.base.snapshot_log if e.snapshot_id == before)
             undone.current_snapshot_id = before
+            known = [*self.base.snapshots, own, *undone.snapshots]
+            repoint_parents_to_surviving_ancestors(known, undone.snapshots)
         undone.last_sequence_number = max(undone.last_sequence_number, latest.last_sequence_number)
         undone.last_updated_ms = max(self.storage.now_ms(), latest.last_updated_ms + 1)
         undone.metadata_log = list(latest.metadata_log)
@@ -367,7 +401,7 @@ class _Attempt:
         files = self.outcome.files
         if not found or files is None or not files.exist_for(replace(self.base, snapshots=found)):
             raise self.incomplete("the snapshot before it has expired")
-        return found
+        return deepcopy(found)
 
     def is_reverted(self) -> bool:
         if self.undone is None:

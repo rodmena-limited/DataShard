@@ -149,6 +149,38 @@ def test_an_empty_version_is_damage_on_a_filesystem_with_hard_links(table):
     assert glob.glob(f"{table.table_path}/metadata/.tmp.*") == []
 
 
+def test_a_refused_link_to_a_file_of_another_user_does_not_hide_damage(table, monkeypatch):
+    """Linux answers EPERM for such a link, and so do filesystems without hard links."""
+    table.append_records([{"id": 2}])
+    open(_version(table, 3), "w").close()
+    real = os.link
+
+    def link(source, target, **kwargs):
+        if os.path.basename(source) == "v3.metadata.json":
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        return real(source, target, **kwargs)
+
+    monkeypatch.setattr(local_backend.os, "link", link)
+    with pytest.raises(ValueError, match="v3.metadata.json is damaged"):
+        load_table(table.table_path).scan()
+    assert glob.glob(f"{table.table_path}/metadata/.tmp.*") == []
+
+
+@pytest.mark.parametrize("content", [b"", b'{"format-version": 2, "table-u'])
+def test_the_documented_repair_of_a_damaged_version(table, tmp_path, content):
+    table.append_records([{"id": 2}])
+    with open(_version(table, 3), "wb") as f:
+        f.write(content)
+    with pytest.raises(ValueError, match="v3.metadata.json is damaged"):
+        load_table(table.table_path)
+    os.rename(_version(table, 3), tmp_path / "v3.metadata.json.damaged")
+    _set_hint(table, 2)
+    assert load_table(table.table_path).verify()["ok"]
+    assert _rows(table) == [1]
+    load_table(table.table_path).append_records([{"id": 3}])
+    assert _rows(table) == [1, 3]
+
+
 def test_a_table_whose_creator_was_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(table_module, "CREATION_WAIT_SECONDS", 0.3)
     root = tmp_path / "new"

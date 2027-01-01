@@ -29,6 +29,9 @@
   - Why: a pause between REQ-12 and the publication made the version look old, and garbage collection deleted files that readers used.
 - [REQ-15] If a filesystem refuses to set the time of a file, then the local backend shall publish the version without it.
 - [REQ-16] If the hint names an empty version file on a filesystem with hard links, then the version resolver shall raise an error.
+- [REQ-17] The local backend shall test for hard links with a temporary file of its own.
+  - Why: Linux also answers `EPERM` for a link to a file of another user, and a damaged version then counted as not committed.
+- [REQ-18] If the current version file is not valid JSON, then the metadata manager shall raise a `ValueError` that names the file.
   - Why: such a file is a damaged version. The next commit replaced it, and garbage collection deleted its rows.
 
 ## SYNTHESIS
@@ -69,3 +72,5 @@
 - [ ] REQ-14: not verified yet
 - [ ] REQ-15: not verified yet
 - [ ] REQ-16: not verified yet
+- [ ] REQ-17: not verified yet
+- [ ] REQ-18: not verified yet
