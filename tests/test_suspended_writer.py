@@ -468,7 +468,8 @@ def test_the_snapshot_before_it_was_expired_by_another_writer(table, monkeypatch
     earlier = [f"{table.table_path}/{f.file_path.lstrip('/')}" for f in table._get_all_data_files()]
 
     def then():
-        load_table(table.table_path).expire_snapshots(retain_last=1)
+        load_table(table.table_path).expire_snapshots(retain_last=1, compact_manifests=False)
+        assert len(load_table(table.table_path).snapshots()) == 1
         if files_of_the_base == "missing":
             for path in earlier:
                 os.remove(path)
