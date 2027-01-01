@@ -17,11 +17,11 @@ jobs:
           set -eu
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          uv pip install --python .venv/bin/python --target old --no-deps "datashard==0.11.3"
+          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
       - name: new probes on the old version
         run: |
           set -u
-          export AUDIT_SRC="$PWD/old"
+          export AUDIT_SRC="$PWD/old/site"
           cd audit/evaluations
           ../../.venv/bin/python -c "import _harness, datashard; print('under test:', datashard.__version__, datashard.__file__); assert datashard.__version__ == '0.11.3'" || exit 1
           silent=""
