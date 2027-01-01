@@ -112,19 +112,19 @@ def test_the_version_that_replaced_the_rows_decides(table, monkeypatch, next_ver
 
 def test_a_writer_that_is_suspended_while_it_looks_for_its_files(table, monkeypatch):
     """The maintenance runs between the create and the look at the newest version."""
-    real_create, real_gone, collected = table.storage.create_exclusive, attempt_files.AttemptFiles.gone, []
+    real_create, real_missing, collected = table.storage.create_exclusive, attempt_files.AttemptFiles.missing, []
     table.metadata_manager.lock_provider = NoLock()
 
     def create(path, content):
         real_create(path, content)
         suspend_until(monkeypatch, 2)
 
-    def gone(self, metadata):
+    def missing(self, paths):
         collected.append(_rewrite_expire_and_collect(table))
-        return real_gone(self, metadata)
+        return real_missing(self, paths)
 
     monkeypatch.setattr(table.storage, "create_exclusive", create)
-    monkeypatch.setattr(attempt_files.AttemptFiles, "gone", gone)
+    monkeypatch.setattr(attempt_files.AttemptFiles, "missing", missing)
     assert table.append_records([{"id": 2}]) is True
     assert collected == [2]
     assert rows_of(table) == [1, 2]

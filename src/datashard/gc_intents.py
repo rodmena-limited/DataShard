@@ -134,20 +134,25 @@ def wait_until_unannounced(storage: StorageBackend, paths: Set[str]) -> None:
         time.sleep(_POLL_SECONDS)
 
 
-def wait_until_deletions_end(storage: StorageBackend, paths: Set[str]) -> bool:
-    """Return when no collector starts to delete one of `paths` any more.
+def deletion_is_pending(storage: StorageBackend, paths: Set[str], wait: bool) -> bool:
+    """Whether a collector can still delete one of `paths`, because an intent names it.
 
-    That is when no intent names one, or DELETIONS_END_AFTER_SECONDS after the intent was
-    written. Returns whether an intent still names one. Its collector was stopped, and a
-    request that it had sent to S3 can still arrive.
+    With `wait`, the answer comes when the intent is gone, or DELETIONS_END_AFTER_SECONDS after it
+    was written. Its collector was stopped then, and its last request can still have an effect until
+    the intent expires.
     """
+    started = Stopwatch.start(storage.known_clock_ms)
     while True:
         named = [intent for intent in read_intents(storage) if intent.names_any(paths)]
         if not named:
             return False
-        ended_before = storage.clock_ms() / 1000 - DELETIONS_END_AFTER_SECONDS
-        running = next((intent for intent in named if intent.mtime >= ended_before), None)
-        if running is None:
+        now = storage.clock_ms() / 1000
+        written = [intent.mtime for intent in named if intent.mtime >= now - INTENT_LIFETIME_SECONDS]
+        if not written:
+            return False
+        if not wait or max(written) < now - DELETIONS_END_AFTER_SECONDS:
             return True
-        logger.info(f"Waiting for garbage collection to finish {running.path}")
+        if started.seconds() > DELETIONS_END_AFTER_SECONDS:
+            return True
+        logger.info(f"Waiting for garbage collection to finish {named[0].path}")
         time.sleep(_POLL_SECONDS)
