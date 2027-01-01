@@ -14,10 +14,17 @@
   - Why: Ctrl-C deleted committed data in 3 of 40 runs.
 - [REQ-06] If an exception or a signal arrives before the commit point, then the transaction shall delete the files it wrote.
 - [REQ-07] If `commit` raises, then the exception shall carry `commit_outcome` with the value `committed`, `not_committed` or `unknown`.
-- [REQ-08] If the head is more than `previous-versions-max` versions past the created version, then the transaction shall decide the outcome from the head's snapshots.
+- [REQ-08] If the head is newer than the created version, then the transaction shall decide the outcome from the head's snapshots and `metadata-log`.
   - Why: A writer that stalled for over an hour recreated a version that garbage collection had removed, and reported success.
 - [REQ-09] If the head holds another snapshot with this commit's sequence number, then the transaction shall retry on a fresh base.
-- [REQ-10] If the head proves neither outcome, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+- [REQ-10] If the head proves neither outcome after an attempt of more than 5 minutes, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+  - Why: garbage collection needs at least 5 minutes to delete a version, so a shorter attempt was the first to create it.
+- [REQ-11] If files of the created version were deleted during the attempt, then the transaction shall commit the base again as the next version.
+  - Why: a process that was suspended for a day between its last check and the create committed rows without files.
+- [REQ-14] When the base was committed again, the transaction shall count the attempt as lost.
+- [REQ-12] While `commit` or `rollback` runs, the transaction shall raise `RuntimeError` for every other call.
+  - Why: a signal handler that called `rollback` deleted the files of a commit that then reported success.
+- [REQ-13] If the version is stored and the sync of its directory fails, then the transaction shall raise `AmbiguousCommitError` and keep its files.
 
 ## SYNTHESIS
 
@@ -52,3 +59,7 @@
 - [ ] REQ-08: not verified yet
 - [ ] REQ-09: not verified yet
 - [ ] REQ-10: not verified yet
+- [ ] REQ-11: not verified yet
+- [ ] REQ-12: not verified yet
+- [ ] REQ-13: not verified yet
+- [ ] REQ-14: not verified yet

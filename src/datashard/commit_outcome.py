@@ -104,10 +104,8 @@ class _Attempt:
             conflict = isinstance(error, CASConflictError)
             stored = self.read_back(error)
             if stored == self.content:
-                if self.storage.atomic_write_failures and not conflict:
-                    raise AmbiguousCommitError(
-                        f"Version {self.version} is stored, but the storage failed to make it durable: {error}"
-                    ) from error
+                if not conflict:
+                    self.make_durable(error)
                 logger.warning(
                     f"{self.manager.table_path}: version {self.version} is stored although its write "
                     f"reported {type(error).__name__}; the commit is complete"
@@ -125,6 +123,17 @@ class _Attempt:
             f"Version {self.version} is not stored after {MAX_CREATE_ATTEMPTS} writes that failed "
             f"({type(error).__name__}: {error}); a delayed write can still store it"
         ) from error
+
+    def make_durable(self, cause: Exception) -> None:
+        """Repeat the last step of a create that stored the version and then raised `cause`."""
+        try:
+            if self.storage.atomic_write_failures and isinstance(cause, OSError):
+                raise cause
+            self.storage.sync_parent(self.path)
+        except OSError as e:
+            raise AmbiguousCommitError(
+                f"Version {self.version} is stored, but the storage failed to make it durable: {e}"
+            ) from e
 
     def read_back(self, cause: BaseException) -> Optional[bytes]:
         try:
@@ -260,6 +269,7 @@ class _Attempt:
             if stored != self.content:
                 self.outcome.state = LOST
                 return
+            self.storage.sync_parent(self.path)
             self.settle()
         except ConcurrentModificationException as e:
             logger.warning(f"The interrupted commit did not happen: {e}")

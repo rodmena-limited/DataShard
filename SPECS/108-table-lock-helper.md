@@ -12,6 +12,8 @@
   - Why: a caller has to tell a lock timeout from an I/O timeout. `LockTimeoutError` is a `TimeoutError`, so existing handlers keep working.
 - [REQ-04] When an S3 lock is acquired, the lock provider shall use a new lock id.
 - [REQ-05] When another process releases the lock, a waiting helper shall take the lock.
+- [REQ-06] If code that runs inside the lock takes the lock again through the same provider, then the helper shall raise `TableLockInUse` and keep the lock.
+  - Why: the release of the inner call freed the lock while the outer call was still at work.
 
 ## SYNTHESIS
 
@@ -24,3 +26,4 @@ Solution domain: scoped resource ownership; concept: acquire inside `try`, idemp
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
 - [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet

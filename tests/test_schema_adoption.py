@@ -1,6 +1,6 @@
 """
 The first append gives a table without a schema its schema. Data files name their columns by
-field id, so a second schema must have the same ids as the first (#107).
+field id, so a second schema must have the same ids as the first (#117).
 """
 import pytest
 

@@ -23,6 +23,15 @@ one table.
 - **A lock timeout raises `LockTimeoutError` (#108).** It is a `TimeoutError`, so existing handlers
   keep working.
 - **`inflight_timeout_ms` below two hours needs `allow_short_grace=True` (#109).**
+- **A transaction whose `commit()` is running refuses other calls (#107).** They raise
+  `RuntimeError`. This includes `rollback()` and `commit()` from a signal handler or another thread.
+- **An append from inside a commit of the same `Table` object can raise `TableLockInUse` (#108).**
+  This concerns signal handlers and logging handlers that write to the table which is committing.
+- **`garbage_collect()` refuses to run on a migrated table that still has the old version hint
+  (#114).** Run `datashard migrate` again.
+- **The `s3` extra needs boto3 1.35.69 or later (#113).** Older versions cannot send the `IfMatch`
+  condition that the lock depends on.
+- **`write.metadata.previous-versions-max` is at least 1 (#110),** as in Iceberg.
 
 ### Fixed
 - **A commit on S3 deleted its own manifests when the answer to its last write was lost (#107).**
@@ -31,6 +40,10 @@ one table.
 - **Ctrl-C at the end of a commit deleted the committed data files (#107).** The same happened with a
   signal handler that raises. The files of a transaction are now removed only when it is certain
   that the transaction was not committed.
+- **A signal handler that called `rollback()` during a commit deleted the files of that commit
+  (#107).** `commit()` still reported success.
+- **A writer that was suspended for hours inside a commit could report rows that were lost (#107).**
+  It now asks the newest version who committed its version.
 - **An interrupt could leave the table lock held until the process ended (#108).**
 - **Garbage collection could delete a file while a transaction was committing it (#109).** This
   concerned files passed to `append_files()` and transactions that stayed open for more than 24
@@ -47,13 +60,15 @@ one table.
 - **A host whose clock was ahead could take a lock that was in use (#113).** Lock ages now come from
   the clock of the S3 server.
 - **An interrupted `datashard migrate` left the old version hint in place (#114).** Clients older than
-  0.10 could then write a second history. The next run finishes the job, and it reports a second
-  history if there is one.
+  0.10 could then write a second history. The old hint now goes first. A run that was interrupted
+  before that starts again and includes the commits of old clients.
 - **Garbage collection could delete the manifests of a running `relocate` (#114).**
 - **Snapshot times came from the clock of each writer (#115).** They now come from the S3 server, or
   from the filesystem that holds the table. `retain_last` keeps the snapshots that were committed
   last, whatever their time is.
 - **A process that forked while another thread was committing could hang (#116).**
+- **Two first appends to a table without a schema could number the same columns differently (#117).**
+  Filters then returned the wrong rows. The second append is now refused.
 
 ### Added
 - Exceptions raised during a commit have the attribute `commit_outcome` with the value `committed`,

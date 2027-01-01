@@ -7,7 +7,8 @@
 
 - [REQ-01] When a process forks, datashard shall replace its locks in the child.
   - Why: 5 of 12 children hung in `scan()` when another thread was committing.
-- [REQ-02] When a process forks, the child shall close inherited lock files without unlocking them.
+- [REQ-02] When a process forks, the child shall give up every descriptor of an inherited lock file without unlocking the file.
+  - Why: a fork between the open and the assignment left a descriptor that kept the lock after the parent was killed.
 - [REQ-03] When the process id changes, the S3 backend shall create a new S3 client before its next request.
 - [REQ-04] While a parent holds the table lock, the forked child shall wait for that lock like any other process.
 - [REQ-05] If a transaction was begun before the fork, then the child shall not commit that transaction.

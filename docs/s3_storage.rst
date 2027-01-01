@@ -56,7 +56,8 @@ cannot be read either, the commit raises ``AmbiguousCommitError`` and keeps its 
 
 The lock is a lease of 60 seconds that its holder renews every 20 seconds. Requests for the lock
 that fail with a temporary error are repeated until the timeout. If the holder was killed, the
-next writer takes the lock over once the lease has run out.
+next writer takes the lock over once the lease has run out. A process that could not release its own
+lock takes it over at its next commit without waiting.
 
 Configuration
 =============
@@ -367,7 +368,7 @@ ImportError: boto3
 
    pip install datashard[s3]
    # or
-   pip install boto3
+   pip install "datashard[s3]"
 
 Best Practices
 ==============

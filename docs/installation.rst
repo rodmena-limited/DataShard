@@ -24,7 +24,8 @@ For S3 storage support, install with the ``s3`` extra:
 
    pip install datashard[s3]
 
-This includes the ``boto3`` library required for S3-compatible storage backends.
+This includes ``boto3`` 1.35.69 or later. Older versions do not know the ``IfMatch`` parameter of
+``put_object``, which the table lock needs.
 
 Installing from Source
 ----------------------

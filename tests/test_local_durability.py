@@ -223,6 +223,32 @@ def test_a_commit_whose_directory_cannot_be_synced_is_reported_as_unknown(table,
     assert _rows(table) == [1, 2]
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), MemoryError()])
+@pytest.mark.parametrize("second_sync_fails", [False, True])
+def test_the_directory_is_synced_after_an_interrupt_before_the_sync(table, monkeypatch, error, second_sync_fails):
+    real, calls = local_backend.fsync_directory, []
+
+    def sync(path):
+        if os.path.exists(_version(table, 3)):
+            calls.append(path)
+            if len(calls) == 1:
+                raise error
+            if second_sync_fails:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real(path)
+
+    outcome = "committed"
+    with monkeypatch.context() as patched:
+        patched.setattr(local_backend, "fsync_directory", sync)
+        try:
+            table.append_records([{"id": 2}])
+        except (KeyboardInterrupt, AmbiguousCommitError) as e:
+            outcome = e.commit_outcome
+    assert calls[0] == calls[1] and calls[0].endswith("/metadata")
+    assert outcome == ("unknown" if second_sync_fails else "committed")
+    assert _rows(table) == [1, 2]
+
+
 @pytest.mark.parametrize("code, rows", [(errno.EIO, [1]), (errno.EINVAL, [1, 2]), (errno.ENOTSUP, [1, 2])])
 def test_an_error_while_a_directory_is_synced(table, monkeypatch, code, rows):
     """A disk error stops the append. A filesystem that cannot sync directories does not."""

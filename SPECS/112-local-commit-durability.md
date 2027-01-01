@@ -8,7 +8,8 @@
 - [REQ-01] While a filesystem has no hard links, the local backend shall publish a version by `os.replace` onto an empty placeholder.
   - Why: a full disk left a partial version file and an unreadable table.
 - [REQ-02] When a version file is empty, the version resolver shall treat that version as not committed.
-- [REQ-03] If an empty placeholder is older than 60 seconds, then the lock holder shall replace the placeholder.
+- [REQ-03] If an empty placeholder is older than 60 seconds, then the committer shall delete the temporary files of other committers and replace the placeholder.
+  - Why: a suspended owner that still has its temporary file would overwrite the version of its successor.
 - [REQ-04] If an empty placeholder is younger than 60 seconds, then the committer shall report a conflict.
 - [REQ-05] When the local backend creates a directory, the local backend shall fsync the parent directory.
 - [REQ-06] When a reader finds a lagging hint on local storage, the reader shall write the hint only while it holds the table lock.
@@ -17,6 +18,7 @@
 - [REQ-08] If the hinted version is missing and a newer version exists, then the version resolver shall return the newest version.
 - [REQ-09] If the hinted version is missing and no newer version exists, then the version resolver shall raise an error.
   - Why: an older version would hide committed rows.
+- [REQ-10] If the sync of a directory fails with an I/O error, then the local backend shall raise the error.
 
 ## SYNTHESIS
 
@@ -49,3 +51,4 @@
 - [ ] REQ-07: not verified yet
 - [ ] REQ-08: not verified yet
 - [ ] REQ-09: not verified yet
+- [ ] REQ-10: not verified yet

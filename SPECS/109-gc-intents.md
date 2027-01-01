@@ -14,10 +14,13 @@
 - [REQ-06] If a file of the transaction is missing before the commit point, then the transaction shall raise `FileNotFoundError` without committing.
 - [REQ-07] When a transaction commits files older than 1 hour, the transaction shall write their markers again.
   - Why: markers older than 24 hours count as abandoned, so a 25-hour transaction lost its files and still reported success.
-- [REQ-08] When every path of an old intent is gone or reachable, the collector shall delete that intent.
-- [REQ-09] If an intent names an existing unreachable file, then the collector shall finish that deletion and keep the intent until the outcome is known.
-  - Why: removing an intent by age would hide a delete that is still in progress.
+- [REQ-08] When an intent is older than 1 hour, the collector shall delete that intent.
+  - Why: the intent of a killed collector blocked its file names until a collection found each file gone.
+- [REQ-09] If 10 minutes have passed since an intent was written, then the collector shall not send another delete request for that intent.
+  - Why: a collector that was suspended deleted files that writers had committed meanwhile.
 - [REQ-10] When no transaction uses an orphan, the collector shall delete the orphan.
+- [REQ-11] If an intent is older than 1 hour, then the transaction shall ignore that intent.
+- [REQ-12] If the answer to a delete request is unknown, then the collector shall keep the intent.
 
 ## SYNTHESIS
 
@@ -29,13 +32,14 @@
 ### Solution Domains
 
 1. Flag-and-check mutual exclusion (Dekker): each side writes its own flag and then reads the other's.
-2. Write-ahead intent: the announced set is finished by the next collector.
+2. Lease: an intent gives the right to delete for 10 minutes and counts as an announcement for 1 hour. The difference leaves time for a request that was sent at the end.
 
 ### Alternatives
 
 - [CHOSEN: intents and markers] works on local files and S3 without a lock (REQ-04).
 - [REJECTED: hold the table lock during GC] blocks writers for the whole sweep, and the S3 lease can end during a stall.
-- [REJECTED: expire intents by age] a stalled collector would delete after its intent is gone (REQ-09).
+- [REJECTED: the next collector finishes the deletes of an old intent] the name can be in use again, and two collectors act on one intent (REQ-08).
+- [REJECTED: expire intents by age alone] a stalled collector would delete after its intent is gone (REQ-09).
 
 ## VERIFICATION
 
@@ -49,3 +53,5 @@
 - [ ] REQ-08: not verified yet
 - [ ] REQ-09: not verified yet
 - [ ] REQ-10: not verified yet
+- [ ] REQ-11: not verified yet
+- [ ] REQ-12: not verified yet

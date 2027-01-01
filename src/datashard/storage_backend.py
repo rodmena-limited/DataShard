@@ -72,6 +72,9 @@ class StorageBackend(ABC):
         """Write a small file that must also fit when the storage is almost full."""
         self.write_file(path, content)
 
+    def sync_parent(self, path: str) -> None:  # noqa: B027 - nothing to do on an object store
+        """Make the name of a file durable that was created, where that is a separate step."""
+
     def write_files(self, items: List[Tuple[str, bytes]]) -> None:
         """Write several independent files; backends with latency per request do it
         concurrently (#80). Every write completes (or raises) before this returns.

@@ -665,7 +665,7 @@ DataShard implements:
   readers. The collector announces each batch of deletes in `metadata/gc-intents/`, so a
   writer that appends an existing file notices a delete that is under way
 - A commit that raises says in `commit_outcome` whether the rows are in the table
-  (`committed`, `not_committed` or `unknown`)
+  (`committed`, `not_committed` or `unknown`). Treat a missing attribute as `unknown`
 - Maintenance API: `expire_snapshots(retain_last=...)` (shortens the metadata chain
   and folds manifest compaction into the same commit), `garbage_collect()` (the step
   that frees bytes; a file's age is its storage mtime), `compact_manifests()`

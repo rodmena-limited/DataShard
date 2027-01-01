@@ -17,6 +17,12 @@
 - [REQ-07] When a holder renews its lock, the lock provider shall write a body that differs from the previous one.
   - Why: the ETag did not change, so a takeover that was based on the old state succeeded.
 - [REQ-08] If the holder is gone for longer than the lease, then a waiter shall take over the lock.
+- [REQ-09] If a provider could not release its lock, then that provider shall take over the lock at its next acquire without waiting.
+- [REQ-10] If S3 does not say when a lock was written, then the lock provider shall not take over the lock.
+- [REQ-11] If the polling lock provider finds its own id in the lock object, then the provider shall report the lock as acquired.
+  - Why: a failed read-back made the provider wait for its own lease.
+- [REQ-12] The `s3` extra shall require boto3 1.35.69 or later.
+  - Why: boto3 1.35.69 is the first version that knows the `IfMatch` parameter of `put_object`.
 
 ## SYNTHESIS
 
@@ -32,3 +38,7 @@ Solution domain: lease-based distributed locks; concept: unique owner id per acq
 - [ ] REQ-06: not verified yet
 - [ ] REQ-07: not verified yet
 - [ ] REQ-08: not verified yet
+- [ ] REQ-09: not verified yet
+- [ ] REQ-10: not verified yet
+- [ ] REQ-11: not verified yet
+- [ ] REQ-12: not verified yet

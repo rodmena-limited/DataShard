@@ -258,6 +258,9 @@ class LocalStorageBackend(StorageBackend):
         finally:
             _remove_quietly(temp_path)
 
+    def sync_parent(self, path: str) -> None:
+        fsync_directory(os.path.dirname(self._resolve_path(path)))
+
     def _publish_without_link(self, temp_path: str, full_path: str) -> None:
         """Reserve the name with an empty file and replace that file with the content.
 

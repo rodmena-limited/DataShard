@@ -5,13 +5,17 @@
 
 ## EARS SPEC
 
-- [REQ-01] When `migrate` runs on a migrated table that still has the old hint, `migrate` shall retire the old hint.
-  - Why: 0.9 and 0.12 clients wrote two separate histories after an interrupted run.
+- [REQ-01] When `migrate` runs after an interrupted migration that left the old hint, `migrate` shall migrate the current state of the old history again.
+  - Why: 0.9 clients commit to the old history until the old hint is gone.
 - [REQ-02] If the version write of `migrate` is refused and the version holds this run's bytes, then `migrate` shall continue.
 - [REQ-03] While `relocate` runs, `relocate` shall keep a GC marker for each manifest it writes.
   - Why: GC deleted the new manifests when relocation took longer than the grace period.
 - [REQ-04] If another writer commits during `relocate`, then `relocate` shall start again on the new version, at most 5 times.
-- [REQ-05] When `relocate` is ready to commit, `relocate` shall first check that each manifest it wrote exists.
+- [REQ-05] When `relocate` is ready to commit, `relocate` shall first check that each manifest of the new version exists.
+- [REQ-06] If the new history and the old history both have commits, then `migrate` shall raise `AmbiguousMetadataError` and change nothing.
+- [REQ-07] While a migrated table still has the old hint, garbage collection shall raise `GarbageCollectionAborted`.
+  - Why: files that an old client added are known to the old history only.
+- [REQ-08] If a path holds no table, then `migrate` shall raise `ValueError` without creating a file.
 
 ## SYNTHESIS
 
@@ -24,3 +28,6 @@ Solution domain: crash recovery of multi-step metadata changes; concept: idempot
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
 - [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet
+- [ ] REQ-08: not verified yet

@@ -473,7 +473,7 @@ s3.create_bucket(Bucket="datashard")
 ```bash
 pip install datashard[s3]
 # or
-pip install boto3
+pip install "datashard[s3]"   # boto3 1.35.69 or later
 ```
 
 ### Connection Timeouts

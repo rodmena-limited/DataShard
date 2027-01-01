@@ -129,8 +129,11 @@ file is named there, the transaction waits up to 30 seconds and then raises
 :class:`~datashard.GarbageCollectionConflict` without committing. Write the file again under a
 new name, or check whether it still exists and repeat the append.
 
-A collector that is killed leaves its announcement behind. The next ``garbage_collect()``
-finishes that work and removes the file, so nothing has to be cleaned up by hand.
+A collector that is killed leaves its announcement behind. Writers ignore an announcement that
+is older than one hour, and the next ``garbage_collect()`` after that hour removes it. Until then
+the announced names cannot be appended. A collector stops deleting 10 minutes after it wrote an
+announcement and leaves the rest to the next run, because a suspended process must not delete
+files that have come into use meanwhile.
 
 .. important::
 
@@ -290,26 +293,32 @@ When a commit raises
 --------------------
 
 An exception that is raised during a commit has the attribute ``commit_outcome``. It says
-whether the rows are in the table. An exception that was raised earlier, for example by a row
-that does not match the schema, lacks the attribute, and nothing was committed.
+whether the rows are in the table.
 
 * ``"committed"``: the rows are in the table. This happens when Ctrl-C arrives after the commit
   point. Do not repeat the append.
-* ``"not_committed"``: the table is unchanged and the files of the transaction were removed.
-  The append can be repeated.
-* ``"unknown"``: the storage did not say whether it stored the new version. The exception is an
-  ``AmbiguousCommitError``, and the files are kept. Read the table to see whether the rows
+* ``"not_committed"``: the rows are not in the table and the files of the transaction were
+  removed. The append can be repeated.
+* ``"unknown"``: the storage did not say whether it stored the new version, or a disk error came
+  after the version was stored. The files are kept. Read the table to see whether the rows
   arrived before you repeat the append.
+
+An interrupt can also arrive just outside the commit, and the exception then lacks the attribute.
+Treat that like ``"unknown"``.
 
 .. code-block:: python
 
    try:
        table.append_records(rows)
    except Exception as e:
-       if getattr(e, "commit_outcome", "not_committed") == "not_committed":
+       if getattr(e, "commit_outcome", "unknown") == "not_committed":
            queue_again(rows)
        else:
            raise
+
+While ``commit()`` runs, every other call on the same transaction raises ``RuntimeError``. This
+includes a ``rollback()`` from a signal handler. Let the handler set a flag, and look at the flag
+after the commit.
 
 A writer that cannot get the table lock raises :class:`~datashard.LockTimeoutError`, which is a
 ``TimeoutError``. Nothing was committed in that case.
@@ -326,8 +335,9 @@ Clocks
 ------
 
 On S3, snapshot times and the age of a lock come from the clock of the S3 server. On local
-storage they come from the host that writes. If the clock of a host was ahead and its snapshot
-is dated more than five minutes in the future, the next snapshot gets the current time and
+storage they come from the clock that dates the files, which on a shared filesystem is the clock
+of the file server. A table on the local disk of one host depends on the clock of that host. If a
+snapshot is dated more than five minutes in the future, the next one gets the current time and
 datashard logs a warning. Time travel by timestamp is only as exact as those clocks.
 
 File permissions
