@@ -139,11 +139,11 @@ class _VersionHintMixin:
     # ------------------------------------------------------------ resolution
 
     def _metadata_versions_on_disk(self) -> Tuple[Dict[int, str], bool]:
-        """({version: filename} for Iceberg-form names, legacy_names_present)."""
-        try:
-            listed = self.storage.list_files(self.metadata_path)
-        except Exception:
-            return {}, False
+        """({version: filename} for Iceberg-form names, legacy_names_present).
+
+        A listing error is raised: an empty answer means "no table here" to create_table.
+        """
+        listed = self.storage.list_files(self.metadata_path)
         versions: Dict[int, str] = {}
         legacy = False
         for rel in listed:

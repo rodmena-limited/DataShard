@@ -5,9 +5,14 @@ They run against a moto_server started by the `s3_env` fixture, or against the
 provider configured through DATASHARD_S3_* (AWS S3, MinIO, OVH, ...). Every
 table they create is deleted on teardown (#65).
 """
+import time
+from dataclasses import replace
+
 import pytest
 
-from datashard import Schema, create_table, load_table
+from datashard import GarbageCollectionAborted, Schema, create_table, load_table
+
+ClientError = pytest.importorskip("botocore.exceptions").ClientError
 
 SCHEMA = Schema(
     schema_id=1,
@@ -103,3 +108,44 @@ def test_s3_garbage_collect_keeps_live_data(s3_env):
     stats = table.garbage_collect(grace_period_ms=0, allow_short_grace=True)
     assert stats == {"data_files": 0, "manifest_files": 0, "manifest_lists": 0, "metadata_files": 0}
     assert load_table(name).row_count() == 3
+
+
+def test_s3_keys_of_appended_files_stay_literal(s3_env):
+    """'data//x' and 'data/x' are two objects, so the spelling must not be normalised (#102)."""
+    name = s3_env.table_name()
+    table = create_table(name, SCHEMA)
+    table.append_records([{"id": 1, "message": "m", "count": 1}], SCHEMA)
+    entry = table._get_all_data_files()[0]
+    source = f"{name}/{entry.file_path.lstrip('/')}"
+    body = s3_env.client.get_object(Bucket=s3_env.bucket, Key=source)["Body"].read()
+    s3_env.client.put_object(Bucket=s3_env.bucket, Key=f"{name}/data//x.parquet", Body=body)
+    s3_env.client.put_object(Bucket=s3_env.bucket, Key=f"{name}/data/x.parquet", Body=b"another object")
+    table.append_data([replace(entry, file_path="data//x.parquet")])
+    time.sleep(1.1)
+    load_table(name).garbage_collect(grace_period_ms=0, allow_short_grace=True)
+    assert s3_env.keys_under(f"{name}/data//x.parquet") == [f"{name}/data//x.parquet"]
+    assert s3_env.keys_under(f"{name}/data/x.parquet") == []
+    assert [r["id"] for r in load_table(name).scan()] == [1, 1]
+
+
+@pytest.mark.parametrize("operation", ["ListObjectsV2", "GetObject"])
+def test_s3_garbage_collect_deletes_nothing_when_markers_are_unreadable(s3_env, operation):
+    name = s3_env.table_name()
+    table = create_table(name, SCHEMA)
+    table.append_records([{"id": 1, "message": "m", "count": 1}], SCHEMA)
+    tx = table.new_transaction().begin()
+    tx.append_data([{"id": 2, "message": "m", "count": 2}], SCHEMA)
+    collector = load_table(name)
+    time.sleep(1.1)
+
+    def fail_on_markers(params, **_):
+        if "metadata/inflight" in params.get("Prefix", params.get("Key", "")):
+            raise ClientError({"Error": {"Code": "InternalError", "Message": "injected"}}, operation)
+
+    events = collector.storage.s3.meta.events
+    events.register(f"provide-client-params.s3.{operation}", fail_on_markers)
+    with pytest.raises(GarbageCollectionAborted, match="Nothing was deleted"):
+        collector.garbage_collect(grace_period_ms=0, allow_short_grace=True)
+    events.unregister(f"provide-client-params.s3.{operation}", fail_on_markers)
+    assert tx.commit()
+    assert sorted(r["id"] for r in load_table(name).scan()) == [1, 2]

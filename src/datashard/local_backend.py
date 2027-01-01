@@ -8,8 +8,9 @@ link that fails with EEXIST when another committer won the version (#86).
 import errno
 import json
 import os
+import posixpath
 import tempfile
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Tuple
 
 from .disk_utils import check_disk_space, estimate_write_size
 from .integrity import IntegrityChecker
@@ -20,6 +21,11 @@ if TYPE_CHECKING:
     from .lock_provider import LockProvider
 
 logger = get_logger(__name__)
+
+
+def _raise_unless_missing(error: OSError) -> None:
+    if not isinstance(error, FileNotFoundError):
+        raise error
 
 
 class LocalStorageBackend(StorageBackend):
@@ -127,7 +133,7 @@ class LocalStorageBackend(StorageBackend):
             prefix=".tmp.",
             suffix=f".{os.path.basename(full_path)}"
         )
-
+        replaced = False
         try:
             # Write ALL of the content: a single os.write() may write fewer bytes
             # than asked (large buffers, network filesystems, signals), and a short
@@ -140,39 +146,20 @@ class LocalStorageBackend(StorageBackend):
                 raise IOError(
                     f"Short write to {temp_path}: {os.fstat(fd).st_size} of {len(content)} bytes"
                 )
-
-            # Ensure data is written to disk (durability guarantee)
             os.fsync(fd)
-
-            # Close file descriptor
-            os.close(fd)
-
-            # Atomic rename - makes new content visible atomically
-            # os.replace() is atomic on both POSIX and Windows
+            closing, fd = fd, -1
+            os.close(closing)
             os.replace(temp_path, full_path)
-
-            # Sync directory to ensure rename is persisted
-            # This is critical for crash recovery
-            try:
-                dir_fd = os.open(dir_path, os.O_RDONLY)
+            replaced = True
+            self._fsync_dir(dir_path)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if not replaced:
                 try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except (OSError, AttributeError):
-                # Some filesystems/OSes don't support directory fsync
-                # This is acceptable - the file fsync is the critical part
-                pass
-
-        except Exception:
-            # Clean up temp file on any error
-            try:
-                if os.path.exists(temp_path):
                     os.remove(temp_path)
-            except Exception:
-                    # Ignore cleanup errors - we're already handling an exception
-                pass
-            raise
+                except OSError:
+                    pass
 
         logger.debug(f"Successfully wrote file: {path}")
 
@@ -267,8 +254,8 @@ class LocalStorageBackend(StorageBackend):
         full_path = self._resolve_path(path)
         return os.path.exists(full_path)
 
-    def list_files(self, prefix: str) -> List[str]:
-        """List files under `prefix`, as paths relative to the table root.
+    def _walk(self, prefix: str) -> Iterator[Tuple[str, str]]:
+        """(path relative to the table root, full path) of every file under `prefix`.
 
         The walk starts from the CANONICAL (symlink-resolved) prefix, so the
         returned paths must be computed against the CANONICAL base as well.
@@ -276,52 +263,62 @@ class LocalStorageBackend(StorageBackend):
         come back as '../real_table/...', which never matches the reachability
         set the garbage collector compares against - so GC deleted the entire
         live table (#45).
+
+        A directory that does not exist is empty. Any other error is raised: callers
+        decide what to delete, or whether a table exists, from this listing (#104).
         """
         full_prefix = self._resolve_path(prefix)
-        if not os.path.exists(full_prefix):
-            return []
-
+        try:
+            os.stat(full_prefix)
+        except FileNotFoundError:
+            return
         base_path = self._real_base_path()
-        result = []
-        for root, _dirs, files in os.walk(full_prefix):
+        for root, _dirs, files in os.walk(full_prefix, onerror=_raise_unless_missing):
             for file in files:
                 full_path = os.path.join(root, file)
-                # Return path relative to the canonical base_path
                 rel_path = os.path.relpath(full_path, base_path)
-                # Defence in depth: never hand out a path that escapes the
-                # table root. os.walk does not follow directory symlinks, so
-                # this is unreachable in practice - if it ever fires, listing
-                # is not trustworthy and callers (GC) must not act on it.
                 if rel_path == os.pardir or rel_path.startswith(os.pardir + os.sep):
                     raise ValueError(
                         f"Security Error: listing under '{prefix}' produced a path outside "
                         f"the table root: '{rel_path}' (resolved '{full_path}', base '{base_path}')"
                     )
-                result.append(rel_path)
-        return result
+                yield rel_path, full_path
+
+    def list_files(self, prefix: str) -> List[str]:
+        """List files under `prefix`, as paths relative to the table root."""
+        return [rel_path for rel_path, _full_path in self._walk(prefix)]
 
     def list_files_with_mtime(self, prefix: str) -> List[Tuple[str, float]]:
         """Walk once and stat each file in place (no second resolve per file, #77)."""
-        full_prefix = self._resolve_path(prefix)
-        if not os.path.exists(full_prefix):
-            return []
-        base_path = self._real_base_path()
         result: List[Tuple[str, float]] = []
-        for root, _dirs, files in os.walk(full_prefix):
-            for file in files:
-                full_path = os.path.join(root, file)
-                rel_path = os.path.relpath(full_path, base_path)
-                if rel_path == os.pardir or rel_path.startswith(os.pardir + os.sep):
-                    raise ValueError(
-                        f"Security Error: listing under '{prefix}' produced a path outside "
-                        f"the table root: '{rel_path}' (resolved '{full_path}', base '{base_path}')"
-                    )
-                try:
-                    mtime = os.path.getmtime(full_path)
-                except FileNotFoundError:
-                    continue  # removed between walk and stat (a concurrent GC or rollback)
-                result.append((rel_path, mtime))
+        for rel_path, full_path in self._walk(prefix):
+            try:
+                result.append((rel_path, os.path.getmtime(full_path)))
+            except FileNotFoundError:
+                continue  # removed between walk and stat (a concurrent GC or rollback)
         return result
+
+    def path_resolver(self) -> Callable[[str], str]:
+        """Resolves spelling and symbolic links; a path outside the table is only normalised."""
+        base = self._real_base_path()
+        inside = base.rstrip(os.sep) + os.sep
+        parents: Dict[str, str] = {}
+
+        def resolve(path: str) -> str:
+            relative = path.replace("\\", "/").lstrip("/")
+            normal = posixpath.normpath(relative)
+            if ".." in relative.split("/"):
+                full = os.path.realpath(os.path.join(base, relative))
+            else:
+                parent, _, name = normal.rpartition("/")
+                if parent not in parents:
+                    parents[parent] = os.path.realpath(os.path.join(base, parent))
+                full = os.path.join(parents[parent], name)
+                if os.path.islink(full):
+                    full = os.path.realpath(full)
+            return full[len(inside):].replace(os.sep, "/") if full.startswith(inside) else normal
+
+        return resolve
 
     def delete_file(self, path: str) -> None:
         full_path = self._resolve_path(path)

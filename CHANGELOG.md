@@ -5,6 +5,66 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.3] - 2027-01-01
+
+Fixes from an audit of 0.11.2. In that version garbage collection could delete live data in three
+situations, and a filter could return too few rows. Upgrade before the next garbage collection, and
+start with the processes that run `garbage_collect()`.
+
+### Fixed
+- **A filter could silently skip matching rows (#100).** Whole files were skipped when the filter
+  value was of a different kind from the column. This affected `year`, `month` and `day` partitions
+  filtered with a time outside UTC, dates compared with datetimes, and `decimal`, `float` and
+  `double` columns compared with another kind of number. The decimal case also occurred on tables
+  without partitions. The stored data is correct, so the same query returns all rows after the
+  upgrade.
+- **A null in a `year`, `month`, `day` or `hour` partition column made the append fail (#101).**
+  The row now goes into the null partition, as Iceberg defines.
+- **Garbage collection deleted a live file whose path was not in its shortest form (#102).** A file
+  appended as `data//x.parquet`, or through a symbolic link, looked like an orphan once it was an
+  hour old. Paths on local storage are now normalised when a file is appended, and the collector
+  recognises entries written by older versions. S3 keys are left as they are, because there
+  `data//x` and `data/x` are different objects.
+- **Two open transactions could share one protection marker (#103).** When their files had the same
+  name in different directories, garbage collection could delete the file of one of them before it
+  committed.
+- **Garbage collection went on after it failed to read the protection markers (#104).** It then
+  deleted the files of open transactions. It now raises `GarbageCollectionAborted` and deletes
+  nothing. A marker left by a killed process still expires after 24 hours.
+- **A local directory that could not be read looked empty (#104).** With a missing version hint,
+  `create_table` could start a new table on top of the existing one. The error of the operating
+  system is now raised.
+- **A failed local write left a file descriptor open (#105).**
+- **The warning about large metadata, the README and the docs recommended `tx.append_records`,
+  which does not exist (#105).** The method is `tx.append_data`.
+
+### Documentation
+- `docs/operating.rst` describes the cost of frequent small commits and the table property
+  `datashard.snapshot.retention-count`, which limits it.
+- It also warns that garbage collection can delete files a running reader still needs. The old text
+  said that such a reader keeps working. A fix is planned for 0.12.0.
+- The DuckDB examples use `to_arrow_table()`, because DuckDB 2.0 removed `fetch_arrow_table()`.
+
+### Verified
+- 534 tests pass. Of the new tests and probes, each one that covers a fix was first run on 0.11.2 and
+  failed there.
+- `probe_v0113_pruning_never_changes_results.py` compares 1,320 filters with pruning on and off. It
+  finds 51 wrong results in 0.11.2 and none in this release.
+- `probe_v0113_gc_fails_closed.py` answers the S3 requests of the collector with HTTP 500 and checks
+  that the data of an open transaction survives.
+- Four writers of 0.11.2 and four of this release made 200 appends to one table while all of them
+  ran garbage collection. No row was lost, and both versions read the same table.
+- On OVH Object Storage, 4 processes made 20 appends and all 20 were readable.
+
+### Known issues, planned for 0.12.0 and 0.13.0
+- An interrupt (Ctrl-C, or a signal handler that raises) at the end of a commit can delete the files
+  of that commit, or leave the table lock held until the process ends. Plain SIGTERM and SIGKILL do
+  not have this effect.
+- On S3, a commit whose answer is lost in the network can delete its own manifests.
+- Garbage collection can delete files that a running reader still needs.
+- With 8 or more writers on one table, the slowest appends take several seconds. No commit was lost
+  with 16 writers.
+
 ## [0.11.2] - 2026-09-10
 
 `uuid` and `fixed[L]` columns, written the way Iceberg specifies them (#92). Both were **refused at

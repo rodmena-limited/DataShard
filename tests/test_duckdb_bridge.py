@@ -112,6 +112,7 @@ def test_append_arrow_rejects_unknown_columns_nulls_in_required_and_bad_types(tm
 def test_duckdb_result_round_trips_into_the_table(tmp_path):
     t = _table(tmp_path)
     con = duckdb.connect()
-    derived = con.execute("SELECT 'ZZZ' AS symbol, 42::BIGINT AS qty, 3.5::DECIMAL(18,8) AS px").fetch_arrow_table()
-    t.append_arrow(derived)
+    result = con.execute("SELECT 'ZZZ' AS symbol, 42::BIGINT AS qty, 3.5::DECIMAL(18,8) AS px")
+    fetch = getattr(result, "to_arrow_table", None) or result.fetch_arrow_table
+    t.append_arrow(fetch())
     assert t.sql("SELECT qty FROM t WHERE symbol = 'ZZZ'").to_pylist() == [{"qty": 42}]

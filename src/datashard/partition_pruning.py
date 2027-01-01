@@ -14,6 +14,7 @@ from .partitioning import (
     result_type,
     transform_function,
 )
+from .prune_values import column_value
 
 
 def _monotonic(transform: str) -> bool:
@@ -67,13 +68,19 @@ def _may_match_partition(
                 value_type = result_type(pf.transform, source_type)
             except UnsupportedTransform:
                 continue
-            if not _partition_can_satisfy(value, expr, fn, pf.transform, FilterOp, value_type):
+            if not _partition_can_satisfy(value, expr, fn, pf.transform, FilterOp, value_type, source_type):
                 return False
     return True
 
 
 def _partition_can_satisfy(
-    value: Any, expr: Any, fn: Callable[[Any], Any], transform: str, FilterOp: Any, value_type: str
+    value: Any,
+    expr: Any,
+    fn: Callable[[Any], Any],
+    transform: str,
+    FilterOp: Any,
+    value_type: str,
+    source_type: str,
 ) -> bool:
     """False only when NO row with this partition value can satisfy `expr`.
 
@@ -85,7 +92,7 @@ def _partition_can_satisfy(
         ours = canonical(value, value_type)
 
         def theirs(v: Any) -> Any:
-            return canonical(fn(v), value_type)
+            return canonical(fn(column_value(v, source_type)), value_type)
 
         if expr.op == FilterOp.EQ:
             return bool(ours == theirs(expr.value))

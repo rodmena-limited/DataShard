@@ -105,7 +105,8 @@ class _CommitOpsMixin:
         # snapshot and report success (#61).
         final_manifests: List[ManifestFile] = []
         if deleted_paths:
-            wanted = {p.replace("\\", "/").lstrip("/") for p in deleted_paths}
+            resolve = self.file_manager.storage.path_resolver()
+            wanted = {resolve(p) for p in deleted_paths}
             matched: Set[str] = set()
             for manifest in existing_manifests:
                 manifest_path = manifest.manifest_path
@@ -126,7 +127,7 @@ class _CommitOpsMixin:
 
                 surviving_files = []
                 for f in data_files:
-                    rel = f.file_path.replace("\\", "/").lstrip("/")
+                    rel = resolve(f.file_path)
                     if rel in wanted:
                         matched.add(rel)
                     else:

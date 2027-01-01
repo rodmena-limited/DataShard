@@ -73,7 +73,6 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
         self._inflight_markers: List[str] = []
         # Table-relative paths already protected by a marker (one marker per path)
         self._marked_paths: Set[str] = set()
-        self._marker_names: Set[str] = set()
         # Manifests / manifest lists written by the CURRENT commit attempt: a lost
         # OCC race means they were never referenced, so the retry removes them
         # instead of leaving one orphan pair per attempt for GC (#74).
@@ -106,7 +105,6 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
             self._written_files = []
             self._inflight_markers = []
             self._marked_paths = set()
-            self._marker_names = set()
             self._attempt_files = []
             self._schema_cache = None
             self._schema_cache_set = False
@@ -338,7 +336,6 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
         self._delete_markers()
         self._written_files = []
         self._marked_paths = set()
-        self._marker_names = set()
 
     def rollback(self) -> bool:
         """Rollback the transaction"""
@@ -380,7 +377,6 @@ class Transaction(_InflightMixin, _AppendMixin, _CommitOpsMixin):
 
         self._written_files = []
         self._marked_paths = set()
-        self._marker_names = set()
 
         return True
 

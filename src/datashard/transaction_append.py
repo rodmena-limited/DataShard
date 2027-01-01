@@ -5,6 +5,7 @@ Append half of Transaction: schema resolution and the append_* / queue methods
 
 import json
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, cast
 
 from .data_structures import DataFile, FileFormat, Schema, TableMetadata
@@ -41,7 +42,7 @@ class _AppendMixin:
 
         def _register_inflight(self, file_path: str) -> None: ...
 
-        def _register_inflight_many(self, file_paths: List[str]) -> None: ...
+        def _register_inflight_many(self, file_paths: List[str], caller_supplied: bool = False) -> None: ...
 
     def append_files(self, files: List[DataFile]) -> "Transaction":
         """Queue pre-built data files to append to the table.
@@ -68,6 +69,8 @@ class _AppendMixin:
         # Validate that the files exist in the file system
         # This is a critical check in production systems
         table_schema = self._resolve_table_schema() if validate_schema else None
+        if not trusted:
+            files = [self._with_canonical_path(data_file) for data_file in files]
         for data_file in files:
             if not trusted and not self.file_manager.validate_file_exists(data_file.file_path):
                 raise FileNotFoundError(f"Data file does not exist: {data_file.file_path}")
@@ -76,11 +79,23 @@ class _AppendMixin:
             # Caller-provided files are unreachable until commit, exactly like the
             # files append_data writes: protect them from GC for the transaction's
             # lifetime (#57). Idempotent per path.
-            self._register_inflight(data_file.file_path)
+            self._register_inflight_many([data_file.file_path], caller_supplied=not trusted)
 
         self._operations.append({"type": "append_files", "files": files})
 
         return cast("Transaction", self)
+
+    def _with_canonical_path(self, data_file: DataFile) -> DataFile:
+        """`data_file` under the one path its file is listed under (#102).
+
+        The collector matches manifest entries with a storage listing, so an entry spelled
+        'data//x.parquet' or reached through a symbolic link would look like an orphan.
+        """
+        relative = self.file_manager.to_relative(data_file.file_path)
+        canonical = self.file_manager.storage.path_resolver()(relative)
+        if canonical == data_file.file_path.replace("\\", "/").lstrip("/"):
+            return data_file
+        return replace(data_file, file_path="/" + canonical)
 
     def _validate_file_schema(self, data_file: DataFile, table_schema: Schema) -> None:
         """Reject a pre-built data file whose stored schema diverges from the table's.

@@ -79,15 +79,17 @@ for row in stream:
 # one commit per batch - same rows, ~1% of the metadata, bigger parquet files
 table.append_records(buffer, schema)          # or, for several ops in one snapshot:
 with table.new_transaction() as tx:
-    tx.append_records(batch_a, schema)
-    tx.append_records(batch_b, schema)
+    tx.append_data(batch_a, schema)
+    tx.append_data(batch_b, schema)
     tx.commit()
 ```
 
 DataShard warns from 0.10.2 when a table's metadata document passes 1 MiB. Keep a
 long-running table small with `expire_snapshots(retain_last=N)` (shortens the history
 and collapses the manifest chain) followed by `garbage_collect()` (the step that
-actually frees bytes). Full cost model and a maintenance recipe:
+actually frees bytes). Run `garbage_collect()` when no long scan is in progress: until
+0.12.0 it can delete files that a running reader still needs. Full cost model and a
+maintenance recipe:
 [docs: operating a table](https://datashard.readthedocs.io/en/latest/operating.html).
 
 ---
@@ -546,7 +548,7 @@ con.execute(table.duckdb_s3_secret_sql())            # S3 tables: credentials fo
 con.execute("SELECT count(*) FROM read_parquet($p)", {"p": paths})
 
 # Ingest from Arrow producers (DuckDB results, Polars, pyarrow) without a dict round trip
-table.append_arrow(con.execute("SELECT ...").fetch_arrow_table())
+table.append_arrow(con.execute("SELECT ...").to_arrow_table())
 ```
 
 `scan()` returns Python dicts and is meant for small results; analytics belongs in

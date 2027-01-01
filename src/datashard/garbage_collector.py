@@ -23,13 +23,14 @@ Safety model (bank-grade, fail closed):
   values below MIN_GRACE_PERIOD_MS are refused unless allow_short_grace=True.
 """
 
-import json
 import logging
 import time
 from typing import Callable, Dict, Optional, Set
 
 from .data_structures import ManifestFile, Snapshot, TableMetadata
+from .exceptions import GarbageCollectionAborted
 from .file_manager import FileManager
+from .gc_inflight import INFLIGHT_PATH, Protection, load_protection
 from .metadata_manager import MetadataManager
 from .version_hint import _METADATA_FILE_RE
 
@@ -38,9 +39,6 @@ from .version_hint import _METADATA_FILE_RE
 CLOCK_SKEW_WARN_MS = 60 * 1000
 
 logger = logging.getLogger(__name__)
-
-# Directory (relative to table root) holding in-flight transaction markers
-INFLIGHT_PATH = "metadata/inflight"
 
 # Markers older than this are considered abandoned transactions; their files
 # become normal GC candidates. Must comfortably exceed any legitimate
@@ -51,10 +49,7 @@ DEFAULT_INFLIGHT_TIMEOUT_MS = 24 * 3600 * 1000
 MIN_GRACE_PERIOD_MS = 5 * 60 * 1000
 
 
-class GarbageCollectionAborted(RuntimeError):
-    """Raised when GC aborts because reachability could not be fully computed."""
-
-    pass
+__all__ = ["INFLIGHT_PATH", "GarbageCollectionAborted", "GarbageCollector"]
 
 
 class GarbageCollector:
@@ -122,7 +117,7 @@ class GarbageCollector:
 
         # 1. In-flight markers FIRST (#57): a commit that lands after the metadata
         # read below was necessarily in flight - and marked - at this instant.
-        protected_files = self._load_inflight_protection(inflight_timeout_ms, gc_start_ms)
+        protected_files = load_protection(self.storage, inflight_timeout_ms, gc_start_ms)
 
         # 2. Table metadata: the reachability view.
         metadata = self.metadata_manager.refresh()
@@ -139,6 +134,7 @@ class GarbageCollector:
         reachable_manifests: Set[str] = set()
         reachable_manifest_lists: Set[str] = set()
 
+        resolve = self.storage.path_resolver()
         lists_by_path: Dict[str, Snapshot] = {}
         for snapshot in metadata.snapshots:
             if snapshot.manifest_list:
@@ -174,16 +170,16 @@ class GarbageCollector:
                 ) from e
             for df in data_files:
                 reachable_data_files.add(self._normalize_path(df.file_path))
+                reachable_data_files.add(resolve(df.file_path))
 
         logger.info(f"Found reachable: {len(reachable_manifest_lists)} manifest lists, "
                     f"{len(reachable_manifests)} manifests, {len(reachable_data_files)} data files")
 
         # 4. List storage and delete orphans older than the cutoff.
         cutoff_ms = gc_start_ms - grace_period_ms
+        protected_files.paths.update({resolve(path) for path in protected_files.paths})
 
-        stats["data_files"] = self._gc_prefix(
-            "data", reachable_data_files | protected_files, cutoff_ms
-        )
+        stats["data_files"] = self._gc_prefix("data", reachable_data_files, protected_files, cutoff_ms)
 
         # Manifests AND manifest lists are the .avro files under metadata/ (and
         # under metadata/manifests/ for tables written before 0.10). In-flight
@@ -194,7 +190,8 @@ class GarbageCollector:
         all_reachable_manifests = reachable_manifests.union(reachable_manifest_lists)
         stats["manifest_files"] = self._gc_prefix(
             self.file_manager.metadata_path,
-            all_reachable_manifests | protected_files,
+            all_reachable_manifests,
+            protected_files,
             cutoff_ms,
             candidate=self._is_manifest_candidate,
         )
@@ -291,75 +288,22 @@ class GarbageCollector:
             logger.info(f"Deleted {deleted} superseded metadata file(s) under {meta_dir}")
         return deleted
 
-    def _load_inflight_protection(self, inflight_timeout_ms: int, now_ms: float) -> Set[str]:
-        """Collect paths protected by fresh in-flight markers.
-
-        Protection covers every file a transaction has written but not yet made
-        reachable - data files AND the manifests / manifest lists of a commit in
-        progress. Markers older than the abandonment timeout are deleted; their
-        files fall back to normal orphan handling.
-        """
-        protected: Set[str] = set()
-        cutoff = now_ms - inflight_timeout_ms
-
-        try:
-            markers = self.storage.list_files_with_mtime(INFLIGHT_PATH)
-        except Exception:
-            markers = []
-
-        for marker_path, mtime in markers:
-            norm_marker = self._normalize_path(marker_path)
-            age_ok = mtime * 1000 >= cutoff
-
-            basename = norm_marker.rsplit("/", 1)[-1]
-            if not basename.endswith(".inflight"):
-                continue
-            data_rel = self._marker_target(norm_marker, basename)
-
-            if age_ok:
-                protected.add(data_rel)
-            else:
-                logger.warning(
-                    f"Removing abandoned in-flight marker {norm_marker} "
-                    f"(older than {inflight_timeout_ms}ms)"
-                )
-                try:
-                    self.storage.delete_file(norm_marker)
-                except Exception as e:
-                    logger.warning(f"Failed to delete stale marker {norm_marker}: {e}")
-                    # Could not remove the marker -> keep protecting its file
-                    protected.add(data_rel)
-
-        return protected
-
-    def _marker_target(self, marker_path: str, basename: str) -> str:
-        """Resolve which file a marker protects.
-
-        The marker's payload names the protected path explicitly (it may be a
-        data file, a manifest, or a manifest list). Markers written by older
-        versions carry no payload; for those the historical convention -
-        "<data file basename>.inflight" under data/ - is assumed.
-        """
-        fallback = f"data/{basename[: -len('.inflight')]}"
-        try:
-            payload = json.loads(self.storage.read_file(marker_path).decode("utf-8"))
-            target = payload.get("file_path")
-        except Exception:
-            return fallback
-        if not isinstance(target, str) or not target:
-            return fallback
-        return self._normalize_path(target)
-
     def _gc_prefix(
         self,
         prefix: str,
         reachable_set: Set[str],
+        protection: Protection,
         cutoff_ms: float,
         candidate: Optional[Callable[[str], bool]] = None,
     ) -> int:
         """Delete unreachable files under `prefix` last modified before cutoff_ms.
-        `candidate` restricts which listed paths are considered at all."""
+        `candidate` restricts which listed paths are considered at all. A symbolic link to
+        a kept file is kept, because deleting a path deletes the file it resolves to."""
         deleted_count = 0
+        resolve = self.storage.path_resolver()
+
+        def kept(path: str) -> bool:
+            return path in reachable_set or protection.covers(path)
 
         try:
             all_files = self.storage.list_files_with_mtime(prefix)
@@ -383,7 +327,7 @@ class GarbageCollector:
 
             if candidate is not None and not candidate(norm_path):
                 continue
-            if norm_path not in reachable_set:
+            if not kept(norm_path) and not kept(resolve(norm_path)):
                 # Potential orphan. Its age comes from the listing (#77) and is
                 # compared against the GC start clock.
                 try:

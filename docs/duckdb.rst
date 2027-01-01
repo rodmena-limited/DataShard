@@ -25,7 +25,7 @@ Query a table
    # Your own connection, several tables, joins
    con = table.to_duckdb(view_name="trades")
    other.to_duckdb(con, view_name="fx")
-   con.execute("SELECT ... FROM trades JOIN fx USING (ccy)").fetch_arrow_table()
+   con.execute("SELECT ... FROM trades JOIN fx USING (ccy)").to_arrow_table()
 
    # Arrow directly, for Polars / pandas / your own engine
    arrow = table.to_arrow(columns=["symbol", "qty"], filter={"qty": (">", 0)})
@@ -54,8 +54,11 @@ results, Polars frames and anything that speaks Arrow:
 
 .. code-block:: python
 
-   result = con.execute("SELECT ... ").fetch_arrow_table()
+   result = con.execute("SELECT ... ").to_arrow_table()
    table.append_arrow(result)
+
+DuckDB 2.0 removed ``fetch_arrow_table()``. Older DuckDB releases that have no
+``to_arrow_table()`` need the old name.
 
 Columns are conformed to the table's schema: unknown columns are refused, absent
 optional columns are filled with nulls, columns are reordered and widened within their

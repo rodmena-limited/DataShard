@@ -19,7 +19,7 @@ S3-compatible storage:
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from .logging_config import get_logger
 
@@ -124,6 +124,14 @@ class StorageBackend(ABC):
         garbage-collection sweep costs O(listing pages), not one stat per object (#77).
         """
         return [(p, self.get_modified_time(p)) for p in self.list_files(prefix)]
+
+    def path_resolver(self) -> Callable[[str], str]:
+        """A function from a table-relative path to the name its file is listed under.
+
+        Object keys are literal, so the default only drops a leading slash. A filesystem
+        has several spellings for one file ('data//x', 'data/./x', a symbolic link).
+        """
+        return lambda path: path.replace("\\", "/").lstrip("/")
 
     def clock_ms(self) -> float:
         """The clock modification times are measured on, in ms since the epoch.

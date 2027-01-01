@@ -5,10 +5,12 @@ Converts user-friendly filter syntax to PyArrow filter expressions.
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import pyarrow as pa
 import pyarrow.compute as pc
+
+from .prune_values import value_range
 
 if TYPE_CHECKING:
     from .data_structures import DataFile, Schema
@@ -201,6 +203,16 @@ def to_pyarrow_compute_expression(
     return combined
 
 
+_BOUNDS_EXCLUDE: Dict[FilterOp, Callable[[Any, Any, Any, Any], bool]] = {
+    FilterOp.EQ: lambda lo, hi, v_low, v_high: bool(v_high < lo or v_low > hi),
+    FilterOp.NE: lambda lo, hi, v_low, v_high: bool(lo == hi == v_low == v_high),
+    FilterOp.GT: lambda lo, hi, v_low, v_high: bool(hi <= v_low),
+    FilterOp.GE: lambda lo, hi, v_low, v_high: bool(hi < v_low),
+    FilterOp.LT: lambda lo, hi, v_low, v_high: bool(lo >= v_high),
+    FilterOp.LE: lambda lo, hi, v_low, v_high: bool(lo > v_high),
+}
+
+
 def prune_files_by_bounds(
     data_files: List["DataFile"],
     expressions: List[FilterExpression],
@@ -226,15 +238,17 @@ def prune_files_by_bounds(
 
     # Build column name to field ID mapping from schema
     col_name_to_id: Dict[str, int] = {}
+    col_name_to_type: Dict[str, str] = {}
     for field_dict in schema.fields:
         field_id = field_dict.get("id")
         field_name = field_dict.get("name")
         if field_id is not None and field_name:
             col_name_to_id[field_name] = field_id
+            col_name_to_type[field_name] = str(field_dict.get("type", ""))
 
     pruned = []
     for data_file in data_files:
-        if _file_may_match(data_file, expressions, col_name_to_id):
+        if _file_may_match(data_file, expressions, col_name_to_id, col_name_to_type):
             pruned.append(data_file)
 
     return pruned
@@ -244,6 +258,7 @@ def _file_may_match(
     data_file: "DataFile",
     expressions: List[FilterExpression],
     col_name_to_id: Dict[str, int],
+    col_name_to_type: Optional[Dict[str, str]] = None,
 ) -> bool:
     """
     Check if a file MAY contain matching records based on column bounds.
@@ -255,6 +270,8 @@ def _file_may_match(
         data_file: DataFile with lower_bounds and upper_bounds
         expressions: Filter conditions to check
         col_name_to_id: Column name to field ID mapping
+        col_name_to_type: Column name to Iceberg type; a value that is not of the
+            column's kind cannot prune the file
 
     Returns:
         True if file may contain matches, False if it definitely doesn't
@@ -275,53 +292,21 @@ def _file_may_match(
             # No bounds available for this column, can't prune
             continue
 
-        # Check if filter condition is impossible given bounds
+        column_type = (col_name_to_type or {}).get(expr.column, "")
         try:
-            if expr.op == FilterOp.EQ:
-                # For equality: file_min <= value <= file_max must be possible
-                if expr.value < file_min or expr.value > file_max:
+            if expr.op == FilterOp.IN:
+                if expr.value and not any(
+                    low <= file_max and high >= file_min
+                    for low, high in (value_range(v, column_type) for v in expr.value)
+                ):
                     return False
-
-            elif expr.op == FilterOp.NE:
-                # For inequality: can only prune if entire file has same value
-                if file_min == file_max == expr.value:
-                    return False
-
-            elif expr.op == FilterOp.GT:
-                # Need at least one value > filter_value
-                # Possible if file_max > value
-                if file_max <= expr.value:
-                    return False
-
-            elif expr.op == FilterOp.GE:
-                # Need at least one value >= filter_value
-                # Possible if file_max >= value
-                if file_max < expr.value:
-                    return False
-
-            elif expr.op == FilterOp.LT:
-                # Need at least one value < filter_value
-                # Possible if file_min < value
-                if file_min >= expr.value:
-                    return False
-
-            elif expr.op == FilterOp.LE:
-                # Need at least one value <= filter_value
-                # Possible if file_min <= value
-                if file_min > expr.value:
-                    return False
-
-            elif expr.op == FilterOp.IN:
-                # For IN: at least one value in the list must be in [file_min, file_max]
-                if expr.value:
-                    has_possible_match = any(
-                        file_min <= v <= file_max for v in expr.value
-                    )
-                    if not has_possible_match:
-                        return False
-
+                continue
+            if expr.op not in _BOUNDS_EXCLUDE:
+                continue
+            low, high = value_range(expr.value, column_type)
+            if _BOUNDS_EXCLUDE[expr.op](file_min, file_max, low, high):
+                return False
         except TypeError:
-            # Comparison failed (incompatible types), can't prune
             continue
 
     return True  # File may contain matches

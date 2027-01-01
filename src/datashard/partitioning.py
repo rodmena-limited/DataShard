@@ -109,32 +109,32 @@ def _micros(value: datetime) -> int:
 
 # ---------------------------------------------------------------- transforms
 
+def _calendar_date(value: Any, name: str) -> date:
+    """The date Iceberg derives a calendar partition from: in UTC for an aware datetime."""
+    if isinstance(value, datetime):
+        return (value.astimezone(timezone.utc) if value.tzinfo is not None else value).date()
+    if isinstance(value, date):
+        return value
+    raise UnsupportedTransform(f"the {name} transform is not defined for {type(value).__name__}")
+
+
 def _years(value: Any) -> int:
-    return (value.year - 1970) if isinstance(value, (date, datetime)) else _unsupported(value, "year")
+    return _calendar_date(value, "year").year - 1970
 
 
 def _months(value: Any) -> int:
-    if not isinstance(value, (date, datetime)):
-        _unsupported(value, "month")
-    return (value.year - 1970) * 12 + (value.month - 1)
+    day = _calendar_date(value, "month")
+    return (day.year - 1970) * 12 + (day.month - 1)
 
 
 def _days(value: Any) -> int:
-    if isinstance(value, datetime):
-        return (value.date() - _EPOCH_DATE).days
-    if isinstance(value, date):
-        return (value - _EPOCH_DATE).days
-    return _unsupported(value, "day")
+    return (_calendar_date(value, "day") - _EPOCH_DATE).days
 
 
 def _hours(value: Any) -> int:
     if not isinstance(value, datetime):
-        _unsupported(value, "hour")
+        raise UnsupportedTransform(f"the hour transform is not defined for {type(value).__name__}")
     return _micros(value) // 3_600_000_000
-
-
-def _unsupported(value: Any, name: str) -> int:
-    raise UnsupportedTransform(f"the {name} transform is not defined for {type(value).__name__}")
 
 
 def truncate_value(value: Any, width: int, iceberg_type: str) -> Any:
@@ -197,7 +197,8 @@ def transform_function(transform: str, iceberg_type: str) -> Callable[[Any], Any
             )
         if transform == "hour" and iceberg_type == "date":
             raise UnsupportedTransform("the hour transform needs a timestamp column, not a date")
-        return {"year": _years, "month": _months, "day": _days, "hour": _hours}[transform]
+        temporal = {"year": _years, "month": _months, "day": _days, "hour": _hours}[transform]
+        return lambda v: None if v is None else temporal(v)
     m = BUCKET_RE.match(transform)
     if m:
         n = int(m.group(1))

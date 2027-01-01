@@ -5,6 +5,7 @@ holds, ``FAIL <name>: <evidence>`` when the defect reproduces, ``SKIP`` when the
 environment cannot exercise it. ``finish()`` exits non-zero on any FAIL.
 """
 import atexit
+import http.client
 import os
 import shutil
 import socket
@@ -67,10 +68,23 @@ MOTO_PORT = int(os.environ.get("AUDIT_MOTO_PORT", "5599"))
 _moto_proc = None
 
 
-def _port_open(port):
+def _is_moto(port):
+    """True if a moto server answers on the port; another service may be using it."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        conn.request("GET", "/moto-api/")
+        answer = conn.getresponse()
+        return answer.status == 200 and b"moto" in answer.read().lower()
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def _free_port():
     with socket.socket() as s:
-        s.settimeout(0.3)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def _stop_moto():
@@ -79,21 +93,22 @@ def _stop_moto():
 
 
 def ensure_moto():
-    """Endpoint URL of a moto S3 server; starts one (terminated at exit) if none listens."""
-    global _moto_proc
-    if _port_open(MOTO_PORT):
+    """Endpoint URL of a moto S3 server; starts one on a free port if MOTO_PORT has none."""
+    global _moto_proc, MOTO_PORT
+    if _is_moto(MOTO_PORT):
         return f"http://127.0.0.1:{MOTO_PORT}"
     exe = os.path.join(os.path.dirname(sys.executable), "moto_server")
     if not os.path.exists(exe):
         exe = shutil.which("moto_server")
     if not exe:
         return None
+    MOTO_PORT = _free_port()
     _moto_proc = subprocess.Popen(
         [exe, "-p", str(MOTO_PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     atexit.register(_stop_moto)
-    for _ in range(60):
-        if _port_open(MOTO_PORT):
+    for _ in range(100):
+        if _is_moto(MOTO_PORT):
             return f"http://127.0.0.1:{MOTO_PORT}"
         time.sleep(0.1)
     return None

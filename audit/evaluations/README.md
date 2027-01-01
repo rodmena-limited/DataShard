@@ -17,7 +17,7 @@ PYTHON=/path/to/python ./run_all.sh   # default: ../../.venv/bin/python
 
 External probes read `DATASHARD_S3_*` from the environment (falling back to the
 repo's `.env`), write only under a unique `audit-probe-<uuid>/` prefix and delete it.
-Tunables: `AUDIT_MOTO_PORT` (5599), `AUDIT_PROCS`, `AUDIT_APPENDS`, `AUDIT_COMMITS`.
+Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `AUDIT_APPENDS`, `AUDIT_COMMITS`.
 
 | Probe | Claim falsified | Ticket |
 |---|---|---|
@@ -41,3 +41,9 @@ Tunables: `AUDIT_MOTO_PORT` (5599), `AUDIT_PROCS`, `AUDIT_APPENDS`, `AUDIT_COMMI
 | probe_types_decimal_timestamptz | decimal / timestamptz | SPECS/*types-decimal* |
 | probe_multiprocess_local_contention | local multi-process OCC (PASSES on 0.7.2) | - |
 | probe_s3_cas_lock_lease_both_directions | CAS lock blocks and releases (PASSES on 0.7.2) | - |
+| probe_v0113_pruning_never_changes_results | a filter returns the same rows with pruning on and off | #100 |
+| probe_v0113_null_partition_value | a null in a temporal partition column is written and found | #101 |
+| probe_v0113_gc_keeps_files_however_named | GC keeps a file under any spelling; S3 keys stay literal | #102 |
+| probe_v0113_gc_markers_are_per_transaction | transactions with equal file names keep their files | #103 |
+| probe_v0113_gc_fails_closed | GC deletes nothing when storage cannot answer (local and HTTP faults) | #104 |
+| probe_v0113_failed_writes_release_descriptors | failed writes leak nothing; the warning names real methods | #105 |

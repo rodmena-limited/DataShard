@@ -35,7 +35,7 @@ silence it.
 
 .. code-block:: python
 
-   # one commit per row: 3,027 commits an hour, and the cost above
+   # one commit per row: 3,027 commits a day, and the cost above
    for row in stream:
        table.append_records([row], schema)
 
@@ -53,13 +53,28 @@ calls — use a transaction directly:
 .. code-block:: python
 
    with table.new_transaction() as tx:
-       tx.append_records(morning, schema)
-       tx.append_records(afternoon, schema)
+       tx.append_data(morning, schema)
+       tx.append_data(afternoon, schema)
        tx.commit()                        # ONE snapshot, one metadata write
 
 Every row group is written per data file, so a batch also produces bigger, faster-
 scanning parquet files. A commit is atomic whatever its size: a batch is not a
 durability trade-off.
+
+**If you have to commit often, limit the number of snapshots.** A table that commits once
+every 5 seconds makes 17,280 commits a day. We measured its metadata document at 13.5 MB
+after the first day and 31 MB after 56 hours, when a single append took 1.58 seconds. The
+table property ``datashard.snapshot.retention-count`` stops that growth, because each commit
+then drops the snapshots above the limit:
+
+.. code-block:: python
+
+   with table.new_transaction() as tx:
+       tx.set_properties({"datashard.snapshot.retention-count": "500"})
+       tx.commit()
+
+You can time travel only to the snapshots that are kept. The property frees no disk space,
+so the table still needs a regular ``garbage_collect()``.
 
 Keeping a long-running table small
 ----------------------------------
@@ -86,6 +101,16 @@ surprise people:
   that stops a concurrent writer's in-flight files being deleted;
 * the default grace period is an hour, and anything under five minutes is refused
   unless you pass ``allow_short_grace=True`` — safe only when no other writer exists.
+
+.. warning::
+
+   Before 0.12.0, ``garbage_collect()`` can delete files that a running reader still needs.
+   The grace period counts from the time a file was written. A file that is older than the
+   grace period can therefore be deleted as soon as the last snapshot that names it is
+   removed, and a scan that started earlier fails with a missing file. This applies after
+   ``expire_snapshots()`` and also when ``datashard.snapshot.retention-count`` drops a
+   snapshot. Run garbage collection when no long scan is in progress, or run the failed
+   scan again.
 
 A daily maintenance job is usually all a busy table needs:
 
@@ -204,16 +229,17 @@ Merging small files
    #  "bytes_before": 40816, "bytes_after": 5205, "committed": True}
 
 Files are merged **within a partition only** — an output file always carries exactly one
-partition value — and the result is a single ``replace`` snapshot: the inputs become
-unreachable and ``garbage_collect()`` reclaims them later, so a reader holding an older
-snapshot keeps working. ``partition={"sym": "BTC-USD"}`` rewrites one partition,
+partition value — and the result is a single ``replace`` snapshot. The input files stay on
+storage and older snapshots keep naming them. After those snapshots expire,
+``garbage_collect()`` deletes the files, and the warning above about running readers
+applies. ``partition={"sym": "BTC-USD"}`` rewrites one partition,
 ``min_input_files`` leaves a partition alone until it has that many small files, and
 ``dry_run=True`` reports the plan without committing.
 
 Filters, and what pruning does and does not do
 ----------------------------------------------
 
-Filters are always **correct**, whatever datashard knows about the layout. Pruning only
+A filter returns the same rows whatever datashard knows about the layout. Pruning only
 changes how much is read:
 
 .. code-block:: python
@@ -226,6 +252,21 @@ then parquet's own row-group statistics inside each remaining file. An **unparti
 table still uses the last two and returns exactly the same rows — one production table
 measured 0.09 s slower on a filtered scan without partition pruning — so there is no
 need to partition a table just to make filters work.
+
+.. warning::
+
+   Versions 0.11.2 and earlier could skip files that held matching rows. This happened with a
+   ``year``, ``month`` or ``day`` partition and a filter time outside UTC, with a date column
+   compared with a datetime or the other way round, and with a ``decimal``, ``float`` or
+   ``double`` column compared with a different kind of number. The data on disk is correct.
+   Upgrade to 0.11.3 and repeat the query.
+
+File permissions
+----------------
+
+On local storage, datashard creates data and metadata files that only the user who wrote
+them can read and write (mode 0600), whatever the umask is. Directories follow the umask.
+Run the readers, the writers and the garbage collector as the same user.
 
 Local and S3 are two implementations, not one
 ---------------------------------------------

@@ -23,8 +23,8 @@ from .metadata_serde import (
     LEGACY_SUMMARY_LIST_SHA256,
     NAME_MAPPING_PROPERTY,
     is_legacy_document,
-    name_mapping_json,
     legacy_unreadable_fields,
+    name_mapping_json,
 )
 from .metadata_serde_legacy import legacy_dict_to_metadata
 from .version_hint import (

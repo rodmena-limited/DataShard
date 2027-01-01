@@ -330,7 +330,7 @@ class MetadataManager(_VersionHintMixin):
             f"{self.table_path}: the table metadata document is now {readable} across "
             f"{len(metadata.snapshots)} snapshots, and EVERY commit writes a fresh copy of it - so the "
             f"metadata this table accumulates grows with the SQUARE of the number of commits. "
-            f"Batch rows into one transaction (`with table.new_transaction() as tx: tx.append_records(...)`) "
+            f"Batch rows into one transaction (`with table.new_transaction() as tx: tx.append_data(...)`) "
             f"instead of one commit per row, and run "
             f"`table.expire_snapshots(retain_last=N)` then `table.garbage_collect()` to prune the chain "
             f"and reclaim the superseded files. Set the {self.METADATA_WARN_BYTES_PROPERTY!r} table "

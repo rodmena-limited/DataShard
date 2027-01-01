@@ -3,6 +3,9 @@ Changelog
 
 All notable changes to the datashard project will be documented in this file.
 
+This page stops at 0.2.4. Later releases are described in
+`CHANGELOG.md <https://github.com/rodmena-limited/datashard/blob/main/CHANGELOG.md>`_.
+
 Version 0.2.4 (2025-11-17)
 ----------------------------
 

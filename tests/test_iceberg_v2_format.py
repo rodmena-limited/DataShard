@@ -446,7 +446,10 @@ def test_a_migrated_table_reports_the_columns_foreign_readers_will_still_refuse(
     """A table old enough to migrate stores its uuid column as a parquet STRING, and
     migration does not rewrite data files - so the report must name that column even
     though the type itself is fine to write today."""
-    from datashard.metadata_serde import legacy_unreadable_fields, unrepresentable_fields
+    from datashard.metadata_serde import (
+        legacy_unreadable_fields,
+        unrepresentable_fields,
+    )
 
     schema = Schema(schema_id=1, fields=[
         {"id": 1, "name": "k", "type": "long", "required": True},

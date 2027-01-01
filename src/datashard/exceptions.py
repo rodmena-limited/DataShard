@@ -51,3 +51,7 @@ class LegacyLayoutError(Exception):
     'datashard migrate <table>' once; there is no downgrade afterwards (#86, #89)."""
 
     pass
+
+
+class GarbageCollectionAborted(RuntimeError):
+    """Raised when GC aborts because reachability could not be fully computed."""

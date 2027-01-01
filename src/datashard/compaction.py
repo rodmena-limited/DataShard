@@ -4,9 +4,9 @@ Data-file compaction: Table.rewrite_data_files (#98).
 Partitioning multiplies small files - one file per partition per commit - so it ships
 with the tool that merges them back. A rewrite reads the rows of several small files and
 writes them as one larger file per partition, then commits a single `replace` snapshot
-that removes the inputs and adds the outputs. Nothing is deleted from storage: the old
-files become unreachable and garbage_collect() reclaims them after its grace period, so
-a reader holding an older snapshot keeps working.
+that removes the inputs and adds the outputs. Nothing is deleted from storage. The old
+files stay reachable from older snapshots until those expire, and garbage_collect() can
+delete them from then on.
 """
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
