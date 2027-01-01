@@ -140,7 +140,7 @@ def test_a_log_handler_can_open_a_table_while_a_client_is_created(own_registry):
         store = None
         busy = False
 
-        def emit(self, _record):
+        def handle(self, _record):
             if self.busy or self.store is not None:
                 return
             self.busy = True
