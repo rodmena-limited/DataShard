@@ -27,7 +27,8 @@ jobs:
           silent=""
           for p in probe_v0120_*.py probe_v0130_*.py; do
             echo "=== $p ==="
-            timeout 600 ../../.venv/bin/python "$p" > "$p.log" 2>&1
+            case "$p" in *interrupt_at_any*) limit=600;; *) limit=150;; esac
+            timeout "$limit" ../../.venv/bin/python "$p" > "$p.log" 2>&1
             echo "exit $?"
             grep -E "^(PASS|FAIL|SKIP) " "$p.log" | cut -c1-400
             if ! grep -q "^FAIL " "$p.log"; then silent="$silent $p"; tail -15 "$p.log" | cut -c1-400; fi
