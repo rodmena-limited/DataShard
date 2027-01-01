@@ -5,7 +5,6 @@ storage_backend.py for the 500-line file cap (#71).
 
 import io
 import json
-import threading
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from .integrity import IntegrityChecker
@@ -15,7 +14,6 @@ from .s3_consistency import is_precondition_failure
 from .s3_listing import _S3ListingMixin
 from .s3_range_file import S3FileStream, S3RangeFile
 from .storage_backend import CASConflictError
-from .storage_clock import StorageClock
 
 if TYPE_CHECKING:
     from .lock_provider import LockProvider
@@ -77,9 +75,6 @@ class S3StorageBackend(_S3ClientMixin, _S3ListingMixin):
         self.access_key = access_key
         self.secret_key = secret_key
         self.region = region
-
-        self._clock = StorageClock()
-        self._guards = threading.local()
 
         if endpoint_url and endpoint_url.lower().startswith("http://"):
             logger.warning(
