@@ -27,6 +27,8 @@
   - Why: both host clocks stand still while a hypervisor pauses the virtual machine.
 - [REQ-15] If the storage has no space for an intent, then the collector shall write an intent for a tenth of the paths.
 - [REQ-16] If the table directory was removed and created again during the run, then the collector shall keep the files of the new table.
+- [REQ-17] When the collector has removed a file on local storage, the collector shall compare the time of the directory with its own clock.
+  - Why: both clocks of a paused virtual machine stand still, and the rest of a batch of 1,000 files was deleted after the pause.
 
 ## SYNTHESIS
 
@@ -65,3 +67,4 @@
 - [ ] REQ-14: not verified yet
 - [ ] REQ-15: not verified yet
 - [ ] REQ-16: not verified yet
+- [ ] REQ-17: not verified yet

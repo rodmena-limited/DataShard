@@ -138,10 +138,11 @@ delete request had to be repeated, because the first request can still arrive.
 
 Three cases are not covered:
 
-* On local storage, a collector that is suspended for more than an hour at the very moment it
-  removes a file will remove it when it wakes up, even if a writer has appended a file with that
-  name meanwhile. Files that datashard writes have random names and are not affected. Use a new
-  name for each file you pass to ``append_files()``.
+* On local storage, a collector that is suspended for 50 minutes or more between two deletions can
+  delete one more file when it wakes up. Its rows are lost if a writer has committed that file
+  meanwhile. This can happen to a transaction that was open for more than 24 hours, and to a file
+  name that is used again with ``append_files()``. Commit within a day, and use a new name for each
+  file you pass to ``append_files()``.
 * Do not remove a table directory and create a new table in its place while maintenance runs.
 * datashard has not been tested on NFS, where a client can see an old directory listing for some
   seconds.

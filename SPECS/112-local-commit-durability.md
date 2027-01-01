@@ -19,12 +19,17 @@
 - [REQ-09] If the hinted version is missing and no newer version exists, then the version resolver shall raise an error.
   - Why: an older version would hide committed rows.
 - [REQ-10] If the sync of a directory fails with an I/O error, then the local backend shall raise the error.
-- [REQ-11] If the hint names an empty version file, then the version resolver shall return the newest version that has content.
+- [REQ-11] If the hint names an empty version on a filesystem without hard links, then the version resolver shall return the newest version that has content.
   - Why: a 0.11 client moves the hint to an empty version, and no client could read the table afterwards.
 - [REQ-12] The local backend shall set the time of a version file immediately before it publishes the version.
   - Why: garbage collection takes that time for the moment an older version stopped being current.
 - [REQ-13] If another process has reserved version 1 without content for 5 seconds, then `create_table` shall raise `TableExistsError`.
   - Why: `create_table` returned a table without metadata.
+- [REQ-14] When the local backend has published a version, the local backend shall set the time of the version file again.
+  - Why: a pause between REQ-12 and the publication made the version look old, and garbage collection deleted files that readers used.
+- [REQ-15] If a filesystem refuses to set the time of a file, then the local backend shall publish the version without it.
+- [REQ-16] If the hint names an empty version file on a filesystem with hard links, then the version resolver shall raise an error.
+  - Why: such a file is a damaged version. The next commit replaced it, and garbage collection deleted its rows.
 
 ## SYNTHESIS
 
@@ -61,3 +66,6 @@
 - [ ] REQ-11: not verified yet
 - [ ] REQ-12: not verified yet
 - [ ] REQ-13: not verified yet
+- [ ] REQ-14: not verified yet
+- [ ] REQ-15: not verified yet
+- [ ] REQ-16: not verified yet

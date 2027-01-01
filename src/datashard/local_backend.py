@@ -12,6 +12,7 @@ import os
 import posixpath
 import tempfile
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .disk_utils import (
@@ -32,7 +33,8 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-# What os.link() answers where hard links do not exist; EOPNOTSUPP is FreeBSD's answer.
+# What os.link() answers where hard links do not exist; EOPNOTSUPP is FreeBSD's answer. EACCES
+# is also the answer in a directory that this process may not write to.
 _NO_HARD_LINKS = frozenset({
     errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EXDEV, errno.EMLINK, errno.EINVAL, errno.EOPNOTSUPP,
     errno.ENOTSUP,
@@ -54,6 +56,14 @@ def _remove_quietly(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def _set_time_to_now(path: str) -> None:
+    """Some filesystems refuse this. The file then keeps the time at which it was written."""
+    try:
+        os.utime(path)
+    except OSError as e:
+        logger.debug(f"Cannot set the time of {path}: {e}")
 
 
 def _size_or_none(path: str) -> Optional[int]:
@@ -253,7 +263,8 @@ class LocalStorageBackend(StorageBackend):
         temp_path = self._write_temporary(full_path, content)
         try:
             # Garbage collection takes the time of a version for the moment it became current.
-            os.utime(temp_path)
+            # It is set again below, because this process can be suspended in between.
+            _set_time_to_now(temp_path)
             try:
                 os.link(temp_path, full_path)
             except FileExistsError as e:
@@ -265,6 +276,7 @@ class LocalStorageBackend(StorageBackend):
         except FileNotFoundError as e:
             raise CASConflictError(f"The temporary file for {full_path} is gone; this process was suspended") from e
         else:
+            _set_time_to_now(full_path)
             fsync_directory(os.path.dirname(full_path))
         finally:
             _remove_quietly(temp_path)
@@ -326,7 +338,21 @@ class LocalStorageBackend(StorageBackend):
         return bool(_size_or_none(self._resolve_path(path)))
 
     def is_reserved(self, path: str) -> bool:
-        return _size_or_none(self._resolve_path(path)) == 0
+        full_path = self._resolve_path(path)
+        return _size_or_none(full_path) == 0 and self._lacks_hard_links(full_path)
+
+    @staticmethod
+    def _lacks_hard_links(existing: str) -> bool:
+        """Whether the filesystem of the file `existing` refuses hard links. Not known, and False,
+        where this process may not write."""
+        name = f"{TEMP_PREFIX}{uuid.uuid4().hex}.link"
+        probe = os.path.join(os.path.dirname(existing), name)
+        try:
+            os.link(existing, probe)
+        except OSError as e:
+            return e.errno in _NO_HARD_LINKS and e.errno != errno.EACCES
+        _remove_quietly(probe)
+        return False
 
     @property
     def atomic_write_failures(self) -> bool:
@@ -422,6 +448,25 @@ class LocalStorageBackend(StorageBackend):
         full_path = self._resolve_path(path)
         if os.path.exists(full_path):
             os.remove(full_path)
+
+    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> bool:
+        for path in paths:
+            if guard is not None:
+                guard()
+            self.delete_file(path)
+            if guard is not None:
+                self._notice_a_pause(os.path.dirname(self._resolve_path(path)))
+        return True
+
+    def _notice_a_pause(self, directory: str) -> None:
+        """Follow the clock of a file server if `directory`, which has just been changed, shows
+        that it is ahead. The clocks of a paused virtual machine stand still."""
+        try:
+            changed, now = os.stat(directory).st_mtime, time.time()
+        except OSError:
+            return
+        if changed > now:
+            self._clock.observe(changed, now, now)
 
     def makedirs(self, path: str, exist_ok: bool = True) -> None:
         full_path = self._resolve_path(path)

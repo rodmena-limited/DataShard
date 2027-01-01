@@ -2,6 +2,7 @@
 A writer that is suspended for hours inside a commit, while other writers commit and garbage
 collection runs (#107, #109).
 """
+import errno
 import glob
 import os
 import threading
@@ -198,6 +199,102 @@ def test_a_commit_that_others_built_on_is_recognised(table, monkeypatch, kind):
         assert load_table(table.table_path).metadata_manager.refresh().properties["owner"] == "me"
 
 
+# ------------------------------------------------------------------ a version that was collected
+
+def _after_the_create(table, monkeypatch, meanwhile, error=None, store=True):
+    """Run `meanwhile` right after the create of this table's next version, then raise `error`."""
+    table.metadata_manager.lock_provider = NoLock()
+    real, fired = table.storage.create_exclusive, []
+
+    def create(path, content):
+        if fired:
+            return real(path, content)
+        fired.append(path)
+        if store:
+            real(path, content)
+        meanwhile()
+        assert not os.path.exists(f"{table.table_path}/{path}")
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(table.storage, "create_exclusive", create)
+    return fired
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, OSError])
+@pytest.mark.parametrize("hours", [0, 2, 25])
+def test_a_commit_whose_version_was_superseded_and_collected(table, monkeypatch, error, hours):
+    """Others build on the version and collect it, and then the writer is interrupted. Its rows
+    are in the table."""
+    added = []
+
+    def meanwhile():
+        added.extend(others_commit_and_collect(table, 14))
+        _suspend_until(monkeypatch, hours)
+
+    _after_the_create(table, monkeypatch, meanwhile, error(errno.EIO, "injected"))
+    if error is OSError:
+        assert table.append_records([{"id": 2}]) is True
+    else:
+        with pytest.raises(error) as caught:
+            table.append_records([{"id": 2}])
+        assert caught.value.commit_outcome == "committed"
+    assert rows_of(table) == [1, 2, *added]
+    load_table(table.table_path).garbage_collect()
+    assert rows_of(table) == [1, 2, *added]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_a_collected_version_of_another_writer_is_not_claimed(table, monkeypatch, error):
+    added = []
+    _after_the_create(
+        table, monkeypatch, lambda: added.extend(others_commit_and_collect(table, 14)),
+        error(errno.EIO, "injected"), store=False,
+    )
+    if error is OSError:
+        assert table.append_records([{"id": 2}]) is True
+        assert rows_of(table) == [1, 2, *added]
+    else:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            table.append_records([{"id": 2}])
+        assert caught.value.commit_outcome == "not_committed"
+        assert rows_of(table) == [1, *added]
+
+
+def test_a_collected_version_that_nothing_names_any_more_is_reported_as_unknown(table, monkeypatch):
+    added = []
+    _after_the_create(
+        table, monkeypatch, lambda: added.extend(others_commit_and_collect(table, 14)), KeyboardInterrupt()
+    )
+    with pytest.raises(KeyboardInterrupt) as caught:
+        table.set_properties({"owner": "me"})
+    assert caught.value.commit_outcome == "unknown"
+    assert rows_of(table) == [1, *added]
+    assert load_table(table.table_path).metadata_manager.refresh().properties["owner"] == "me"
+
+
+@pytest.mark.parametrize("snapshot", ["expired", "kept"])
+def test_a_commit_whose_files_were_rewritten_and_collected(table, monkeypatch, snapshot):
+    """Maintenance during the pause: a rewrite, an expiry and a collection. No row is missing."""
+    real, collected = table.storage.create_exclusive, []
+    table.metadata_manager.lock_provider = NoLock()
+
+    def create(path, content):
+        real(path, content)
+        if not collected:
+            other = load_table(table.table_path)
+            other.rewrite_data_files(min_input_files=2)
+            if snapshot == "expired":
+                other.expire_snapshots(retain_last=1)
+            collected.append(_collect_after(table, 30)["data_files"])
+            _suspend_until(monkeypatch, 30)
+
+    monkeypatch.setattr(table.storage, "create_exclusive", create)
+    assert table.append_records([{"id": 2}]) is True
+    assert collected == [2 if snapshot == "expired" else 0]
+    assert rows_of(table) == [1, 2]
+
+
 # ------------------------------------------------------------------ manifests that are being deleted
 
 @pytest.mark.parametrize("moment", ["manifest list", "before the create", "inside the create"])
@@ -360,7 +457,53 @@ def test_rows_that_others_added_to_a_version_without_files_are_not_taken_back(ta
     _lose_a_data_file_in_the_create(
         table, monkeypatch, lambda: load_table(table.table_path).append_records([{"id": 9}])
     )
-    with pytest.raises(AmbiguousCommitError, match="Files are missing in the table") as caught:
+    with pytest.raises(AmbiguousCommitError, match="other writers have built version 4 on it") as caught:
         table.append_records([{"id": 2}])
     assert caught.value.commit_outcome == "unknown"
     assert len(load_table(table.table_path).snapshots()) == 3
+
+
+@pytest.mark.parametrize("files_of_the_base", ["present", "missing"])
+def test_the_snapshot_before_it_was_expired_by_another_writer(table, monkeypatch, files_of_the_base):
+    earlier = [f"{table.table_path}/{f.file_path.lstrip('/')}" for f in table._get_all_data_files()]
+
+    def then():
+        load_table(table.table_path).expire_snapshots(retain_last=1)
+        if files_of_the_base == "missing":
+            for path in earlier:
+                os.remove(path)
+
+    _lose_a_data_file_in_the_create(table, monkeypatch, then)
+    if files_of_the_base == "missing":
+        with pytest.raises(AmbiguousCommitError, match="the snapshot before it has expired") as caught:
+            table.append_records([{"id": 2}])
+        assert caught.value.commit_outcome == "unknown"
+        return
+    with pytest.raises(FileNotFoundError) as caught:
+        table.append_records([{"id": 2}])
+    assert caught.value.commit_outcome == "not_committed"
+    assert rows_of(table) == [1]
+    load_table(table.table_path).append_records([{"id": 3}])
+    load_table(table.table_path).garbage_collect()
+    assert rows_of(table) == [1, 3]
+
+
+@pytest.mark.parametrize("built_on", [True, False])
+def test_other_changes_of_a_transaction_whose_rows_are_taken_back(table, monkeypatch, built_on):
+    def then():
+        if built_on:
+            load_table(table.table_path).set_properties({"owner": "other"})
+
+    _lose_a_data_file_in_the_create(table, monkeypatch, then)
+    tx = table.new_transaction().begin()
+    tx.append_data([{"id": 2}])
+    tx.set_properties({"load.day": "2027-01-01"})
+    with pytest.raises(AmbiguousCommitError if built_on else FileNotFoundError) as caught:
+        tx.commit()
+    properties = load_table(table.table_path).metadata_manager.refresh().properties
+    assert rows_of(table) == [1]
+    assert ("load.day" in properties) is built_on
+    assert caught.value.commit_outcome == ("unknown" if built_on else "not_committed")
+    if built_on:
+        assert "built on them: properties" in str(caught.value)
+        assert properties["owner"] == "other"
