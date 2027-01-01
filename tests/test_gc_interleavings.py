@@ -206,5 +206,6 @@ def test_no_file_is_lost_with_two_collections(base, tmp_path, monkeypatch, write
         for _ in range(int(os.environ.get("DATASHARD_TEST_RANDOM", "60")))
     ]
     outcomes, losses = _explore(base, tmp_path, monkeypatch, WRITERS[writer], schedules, collectors=2)
+    print(f"{len(schedules)} schedules with two collections: {outcomes}")
     assert losses == [], (len(losses), losses[0])
     assert len(outcomes) > 1, outcomes
