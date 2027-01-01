@@ -6,7 +6,7 @@ This guide covers how to install datashard for different use cases.
 Prerequisites
 -------------
 
-- Python 3.7 or higher
+- Python 3.10 or higher
 - pip package manager
 
 Installing from PyPI

@@ -32,6 +32,10 @@ one table.
 - **The `s3` extra needs boto3 1.35.69 or later (#113).** Older versions cannot send the `IfMatch`
   condition that the lock depends on.
 - **`write.metadata.previous-versions-max` is at least 1 (#110),** as in Iceberg.
+- **pyarrow 25 and later can be installed (#119).** The limit `<25.0.0` kept pyarrow 26.0.1 out, the
+  first version that fixes CVE-2026-111497, a write outside a buffer in the Brotli decoder. Upgrade
+  pyarrow to 26.0.1 or later if you read data files from others. It needs Python 3.11. On FreeBSD
+  the limit stays, because the ports offer 24.0.0 as the newest version.
 
 ### Fixed
 - **A commit on S3 deleted its own manifests when the answer to its last write was lost (#107).**

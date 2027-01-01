@@ -36,10 +36,29 @@ jobs:
           uv venv --python ${{ matrix.python }} .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
           .venv/bin/python --version
+          .venv/bin/python -c "import pyarrow; print('pyarrow', pyarrow.__version__)"
       - name: the full test suite
         run: .venv/bin/python -m pytest tests --junitxml=report.xml --durations=15
     artifacts:
       - report.xml
+
+  pyarrow:
+    name: "Tests with a given pyarrow"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    matrix:
+      pyarrow: ["24.0.0", "26.0.1"]
+    timeout_minutes: 30
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]" "pyarrow==${{ matrix.pyarrow }}"
+          .venv/bin/python -c "import pyarrow; assert pyarrow.__version__ == '${{ matrix.pyarrow }}', pyarrow.__version__"
+      - name: the full test suite
+        run: .venv/bin/python -m pytest tests
 
   probes:
     name: "Probes"

@@ -31,3 +31,7 @@ the resolution failure.
 
 The floor stays `>=10.0.0` (not raised to 24) to avoid forcing existing
 consumers to upgrade.
+
+## Changed by #119
+
+Since 0.12.0 the ceiling applies to FreeBSD only. See `SPECS/119-pyarrow-upper-limit.md`.
