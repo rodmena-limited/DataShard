@@ -1,0 +1,59 @@
+version: 1
+
+concurrency:
+  group: ci-${{ ref }}
+  cancel_in_progress: true
+
+jobs:
+
+  lint:
+    name: "Lint and types"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 10
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: ruff
+        run: .venv/bin/ruff check .
+      - name: mypy
+        run: .venv/bin/mypy src
+
+  tests:
+    name: "Tests"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    matrix:
+      python: ["3.10", "3.13", "3.14"]
+    timeout_minutes: 30
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python ${{ matrix.python }} .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+          .venv/bin/python --version
+          .venv/bin/python -c "import pyarrow; print('pyarrow', pyarrow.__version__)"
+      - name: the full test suite
+        run: .venv/bin/python -m pytest tests
+
+  pyarrow:
+    name: "Tests with a given pyarrow"
+    needs: [lint]
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    matrix:
+      pyarrow: ["24.0.0", "26.0.1"]
+    timeout_minutes: 30
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]" "pyarrow==${{ matrix.pyarrow }}"
+          .venv/bin/python -c "import pyarrow; assert pyarrow.__version__ == '${{ matrix.pyarrow }}', pyarrow.__version__"
+      - name: the full test suite
+        run: .venv/bin/python -m pytest tests

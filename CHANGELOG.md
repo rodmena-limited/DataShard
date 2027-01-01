@@ -5,6 +5,16 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.4] - 2027-01-01
+
+This is 0.11.3 with a wider range of pyarrow versions. The code is the same.
+
+### Changed
+- **pyarrow 25 and later can be installed (#119).** The limit `<25.0.0` kept pyarrow 26.0.1 out, the
+  first version that fixes CVE-2026-111497, a write outside a buffer in the Brotli decoder. Upgrade
+  pyarrow to 26.0.1 or later as well, because datashard does not do that for you. pyarrow 26 needs
+  Python 3.11. On FreeBSD the limit stays, because the ports offer 24.0.0 as the newest version.
+
 ## [0.11.3] - 2027-01-01
 
 Fixes from an audit of 0.11.2. In that version garbage collection could delete live data in three
