@@ -31,6 +31,10 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
 - **A writer could lose the race for a commit again and again (#121).** With 16 writers, the slowest
   append took 42 seconds. After three lost attempts a transaction now holds the table lock until it
   has committed. Waiting for the lock no longer makes an append fail, unless 5 minutes have passed.
+  The wait is now shared. With 16 writers the slowest append took 1.3 to 3.2 seconds instead of 14 to
+  24, and the median rose from about 0.05 seconds to between 0.5 and 1.1. All 400 appends together
+  took 15 to 36 seconds, against 18 to 31 before. Each range is from four or five runs on a shared CI
+  server.
 - **Long strings were copied into the manifests (#122).** 52 kB of data made 16 MB of metadata.
   Manifests now hold at most 16 characters of each bound, which is the default of Iceberg.
 - **Every 64th append rewrote the manifest entries of all files (#123).** That took 7.8 seconds at
