@@ -10,12 +10,11 @@ collection go on meanwhile, so an attempt that took long checks more before it r
 a commit.
 """
 
-import json
 import time
-from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
+from .commit_revert import _RevertMixin
 from .elapsed import Stopwatch
 from .exceptions import AmbiguousCommitError, ConcurrentModificationException
 from .logging_config import get_logger
@@ -38,12 +37,6 @@ MAX_CREATE_ATTEMPTS = 3
 # Garbage collection needs at least this long to delete a version that another writer
 # committed. After a shorter attempt, a create that succeeded was the first one.
 STALL_SECONDS = 300.0
-
-# What a commit of rows changes in the metadata document.
-_FIELDS_OF_ROWS = frozenset({
-    "snapshots", "snapshot-log", "current-snapshot-id", "refs", "last-sequence-number", "last-updated-ms",
-    "metadata-log",
-})
 
 _REPORTED = {
     PREPARING: "not_committed",
@@ -70,7 +63,7 @@ class CommitOutcome:
         return _REPORTED[self.state]
 
 
-class _Attempt:
+class _Attempt(_RevertMixin):
     def __init__(
         self,
         manager: "MetadataManager",
@@ -215,13 +208,13 @@ class _Attempt:
         late = self.started.seconds() > STALL_SECONDS
         unprotected = files is not None and files.need_protection()
         if late or unprotected:
-            gone = files.gone() if files is not None and unprotected else set()
+            gone = files.gone(self.with_own_snapshot_only()) if files is not None and unprotected else set()
             head = self.newest_version()
             current = self.check_owner(head, late) if head > self.version else None
             if files is not None and gone:
                 if current is None or files.are_named(gone, current):
                     self.revert()
-                elif not self.was_built_on(head):
+                elif not self.was_kept(head):
                     raise AmbiguousCommitError(
                         f"Garbage collection deleted files of version {self.version}, and no snapshot names them "
                         f"any more. The versions up to {head} do not show that another commit replaced the rows"
@@ -299,11 +292,18 @@ class _Attempt:
                 return bool(entry.get("timestamp-ms") == self.metadata.last_updated_ms)
         return None
 
-    def was_built_on(self, head: int) -> bool:
-        """Whether the snapshot that followed this commit's was a new one, added on top of it.
-        False if it was an earlier one, or if a version up to `head` cannot be read."""
+    def with_own_snapshot_only(self) -> "TableMetadata":
+        """This version without the snapshots that existed before it. All of them if it added
+        none: a relocation writes the manifests of each snapshot again."""
         own = self.own_snapshot()
-        if own is None:
+        return self.metadata if own is None else replace(self.metadata, snapshots=[own])
+
+    def was_kept(self, head: int) -> bool:
+        """Whether each version up to `head` still has the snapshot that this one made current, or
+        a newer one, as its current snapshot. False if one of them cannot be read."""
+        current = self.metadata.current_snapshot_id
+        number = next((s.sequence_number or 0 for s in self.metadata.snapshots if s.snapshot_id == current), None)
+        if number is None:
             return False
         for version in range(self.version + 1, head + 1):
             try:
@@ -311,110 +311,18 @@ class _Attempt:
             except Exception as e:  # noqa: BLE001 - reported as unknown by the caller
                 logger.warning(f"{self.manager.table_path}: version {version} cannot be read: {e}")
                 return False
-            if later.current_snapshot_id != own.snapshot_id:
-                number = own.sequence_number or 0
-                current = (s for s in later.snapshots if s.snapshot_id == later.current_snapshot_id)
-                return any((s.sequence_number or 0) > number for s in current)
-        return False
+            if later.current_snapshot_id != current and not any(
+                s.snapshot_id == later.current_snapshot_id and (s.sequence_number or 0) > number
+                for s in later.snapshots
+            ):
+                return False
+        return True
 
     def discard(self) -> None:
         try:
             self.storage.delete_file(self.path)
         except Exception as e:  # noqa: BLE001 - garbage collection deletes old versions too
             logger.warning(f"Could not delete the superseded {self.path}: {e}")
-
-    def revert(self) -> None:
-        """Take the snapshot of this version, whose files are gone, out of the table again.
-
-        Deleting the version instead could leave a version hint that names nothing. If other
-        writers have added files since, their snapshots are built on the missing ones.
-        """
-        for _ in range(MAX_CREATE_ATTEMPTS):
-            head = self.newest_version()
-            path = self.path_of(head + 1)
-            self.undone = (path, self.manager.encode_metadata(self.without_own_snapshot(head)))
-            self.kept_changes = self.changes_besides_rows() if head > self.version else []
-            try:
-                self.storage.create_exclusive(*self.undone)
-            except Exception as e:
-                if not self.is_reverted():
-                    if isinstance(e, CASConflictError):
-                        continue
-                    raise self.incomplete(f"it could not be reverted: {e}") from e
-            self.manager._advance_hint(head + 1)
-            raise self.reverted()
-        raise self.incomplete("it could not be reverted, because other writers committed each time")
-
-    def reverted(self) -> Union[AmbiguousCommitError, ConcurrentModificationException]:
-        """The error of this attempt after its snapshot was taken out of the table again."""
-        reason = f"Garbage collection deleted files of version {self.version} during a long pause"
-        if self.kept_changes:
-            return AmbiguousCommitError(
-                f"{reason}. Its rows are not in the table. Its other changes are, because other writers have "
-                f"built on them: {', '.join(self.kept_changes)}"
-            )
-        return self.lose(f"{reason}; a newer version reverts it")
-
-    def changes_besides_rows(self) -> List[str]:
-        """The metadata fields that this commit changed, apart from the rows it added."""
-        before, after = json.loads(self.manager.encode_metadata(self.base)), json.loads(self.content)
-        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-        kept = {s.snapshot_id for s in self.metadata.snapshots}
-        expired = ["expired snapshots"] if any(s.snapshot_id not in kept for s in self.base.snapshots) else []
-        return sorted(changed - _FIELDS_OF_ROWS) + expired
-
-    def incomplete(self, reason: str) -> AmbiguousCommitError:
-        return AmbiguousCommitError(
-            f"Version {self.version} was stored after a long pause, garbage collection has deleted files "
-            f"that it names or is about to, and {reason}. Table.verify() shows whether files are missing"
-        )
-
-    def without_own_snapshot(self, head: int) -> "TableMetadata":
-        """The document that follows version `head` and no longer has the snapshot of this attempt."""
-        from .snapshot_manager import repoint_parents_to_surviving_ancestors
-
-        if head == self.version:
-            latest = self.metadata
-            undone = deepcopy(self.base)
-        else:
-            latest = self.manager._read_metadata_file(self.path_of(head))
-            own, before = self.own_snapshot(), self.base.current_snapshot_id
-            if own is None or latest.current_snapshot_id != own.snapshot_id:
-                raise self.incomplete(f"other writers have built version {head} on it")
-            undone = deepcopy(latest)
-            undone.snapshots = [s for s in latest.snapshots if s.snapshot_id != own.snapshot_id]
-            undone.snapshot_log = [e for e in latest.snapshot_log if e.snapshot_id != own.snapshot_id]
-            if before not in (None, -1) and all(s.snapshot_id != before for s in undone.snapshots):
-                undone.snapshots[:0] = self.expired_snapshot(before)
-                undone.snapshot_log.extend(e for e in self.base.snapshot_log if e.snapshot_id == before)
-            undone.current_snapshot_id = before
-            known = [*self.base.snapshots, own, *undone.snapshots]
-            repoint_parents_to_surviving_ancestors(known, undone.snapshots)
-        undone.last_sequence_number = max(undone.last_sequence_number, latest.last_sequence_number)
-        undone.last_updated_ms = max(self.storage.now_ms(), latest.last_updated_ms + 1)
-        undone.metadata_log = list(latest.metadata_log)
-        self.manager._append_metadata_log(undone, latest, metadata_file_name(head))
-        return undone
-
-    def expired_snapshot(self, snapshot_id: Optional[int]) -> List["Snapshot"]:
-        """The snapshot this commit was built on, which another writer has expired since.
-
-        Garbage collection keeps its files for the grace period.
-        """
-        found = [s for s in self.base.snapshots if s.snapshot_id == snapshot_id]
-        files = self.outcome.files
-        if not found or files is None or not files.exist_for(replace(self.base, snapshots=found)):
-            raise self.incomplete("the snapshot before it has expired")
-        return deepcopy(found)
-
-    def is_reverted(self) -> bool:
-        if self.undone is None:
-            return False
-        path, content = self.undone
-        try:
-            return self.storage.read_file(path) == content
-        except FileNotFoundError:
-            return False
 
     def settle_after_interrupt(self) -> None:
         """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible."""

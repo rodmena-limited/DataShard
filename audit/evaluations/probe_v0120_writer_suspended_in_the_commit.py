@@ -52,7 +52,7 @@ def row(number):
 def make_older(path, hours):
     for name in glob.glob(path + "/**", recursive=True):
         if os.path.isfile(name):
-            then = time.time() - hours * 3600
+            then = os.path.getmtime(name) - hours * 3600
             os.utime(name, (then, then))
 
 
