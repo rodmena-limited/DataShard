@@ -60,3 +60,4 @@ Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `
 | probe_v0120_fork_while_committing | forked children can use the table | #116 |
 | probe_v0130_append_files_checks | a given data file is counted once, with the rows it has | #118 |
 | probe_v0130_string_bounds | long strings are not copied into manifests, and filters stay correct | #122 |
+| probe_v0130_manifest_compaction_cost | appends do not rewrite the entries of all files again and again | #123 |
