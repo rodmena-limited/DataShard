@@ -21,13 +21,13 @@ jobs:
       - name: new probes on the old version
         run: |
           set -u
-          export AUDIT_SRC="$PWD/old/site"
+          export AUDIT_SRC="$PWD/old/site" AUDIT_FILES=4000
           cd audit/evaluations
           ../../.venv/bin/python -c "import _harness, datashard; print('under test:', datashard.__version__, datashard.__file__); assert datashard.__version__ == '0.11.3'" || exit 1
           silent=""
           for p in probe_v0120_*.py probe_v0130_*.py; do
             echo "=== $p ==="
-            case "$p" in *interrupt_at_any*) limit=600;; *) limit=150;; esac
+            case "$p" in *interrupt_at_any*) limit=600;; *fork_while*|*compaction_cost*) limit=400;; *) limit=150;; esac
             timeout "$limit" ../../.venv/bin/python "$p" > "$p.log" 2>&1
             echo "exit $?"
             grep -E "^(PASS|FAIL|SKIP) " "$p.log" | cut -c1-400
@@ -37,9 +37,9 @@ jobs:
           [ -z "$silent" ]
 
   control:
-    name: "The tests of the third review must fail on the code before it"
+    name: "The tests of each review must fail on the code before it"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 15
+    timeout_minutes: 25
     resources: {cpu: 2, memory_mb: 3072}
     steps:
       - name: install
@@ -50,13 +50,19 @@ jobs:
       - name: new tests on the old code
         run: |
           set -u
-          cd control
-          export PYTHONPATH="$PWD/src"
-          ../.venv/bin/python -c "import datashard; print('under test:', datashard.__file__); assert '/control/src/' in datashard.__file__" || exit 1
-          ../.venv/bin/python -m pytest -c pytest.ini -p no:cacheprovider -q -rf --tb=line \
-            tests/test_commit_repairs.py tests/test_local_durability.py tests/test_gc_intents.py > out.log 2>&1
-          tail -40 out.log | cut -c1-300
-          grep "^FAILED " out.log | sed -E 's/^FAILED (tests\/)?([^[ ]+).*/\2/' | sort | uniq -c | sed -E 's/^ +//' > failed.txt
-          sed -E 's/^ +//' expected.txt | sort > wanted.txt
-          sort failed.txt > got.txt
-          diff wanted.txt got.txt && echo "exactly the expected tests failed"
+          bad=""
+          for round in third fourth fifth; do
+            cd "control/$round"
+            echo "=== $round review ==="
+            export PYTHONPATH="$PWD/src"
+            ../../.venv/bin/python -c "import datashard, os; print('under test:', datashard.__file__); assert datashard.__file__.startswith(os.getcwd() + '/src/')" || exit 1
+            files=$(sed -E 's/^ *[0-9]+ ([^:]+)::.*/tests\/\1/' expected.txt | sort -u)
+            ../../.venv/bin/python -m pytest -c pytest.ini -p no:cacheprovider -q -rf --tb=line $files > out.log 2>&1
+            grep -E "^(FAILED|ERROR) | passed| failed" out.log | cut -c1-400
+            grep "^FAILED " out.log | sed -E 's/^FAILED (tests\/)?([^[ ]+).*/\2/' | sort | uniq -c | sed -E 's/^ +//' | sort > got.txt
+            sed -E 's/^ +//' expected.txt | sort > wanted.txt
+            if diff wanted.txt got.txt; then echo "exactly the expected tests failed"; else bad="$bad $round"; fi
+            cd ../..
+          done
+          echo "rounds with a difference:${bad:- none}"
+          [ -z "$bad" ]

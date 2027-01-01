@@ -1,0 +1,4 @@
+      1 test_commit_repairs.py::test_a_writer_that_is_suspended_while_it_looks_for_its_files
+      2 test_commit_repairs.py::test_a_manifest_that_the_commit_itself_replaced_may_be_gone
+      1 test_commit_repairs.py::test_a_commit_is_not_taken_back_to_a_snapshot_without_files
+      1 test_commit_repairs.py::test_the_snapshot_that_is_needed_again_is_protected
