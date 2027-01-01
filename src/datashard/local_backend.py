@@ -78,7 +78,8 @@ class LocalStorageBackend(StorageBackend):
     """Local filesystem storage backend"""
 
     def __init__(self, base_path: str):
-        self.base_path = base_path
+        # A later os.chdir() must not point an open table at another directory (#124).
+        self.base_path = os.path.abspath(base_path)
         self._clock = StorageClock()
 
     def _real_base_path(self) -> str:

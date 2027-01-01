@@ -169,7 +169,8 @@ class MetadataManager(_VersionHintMixin):
         return metadata
 
     def refresh(self, probe: bool = True) -> Optional[TableMetadata]:
-        """The current metadata, or None when no table exists here.
+        """The current metadata, or None when no table exists here. If this object has read
+        metadata before, its absence is an error (#124).
 
         Readers probe past the hint so a lagging hint never hides a committed
         version; probe=False (the write path) skips that round trip because a
@@ -179,9 +180,18 @@ class MetadataManager(_VersionHintMixin):
         return found[0] if found else None
 
     def refresh_with_version(self, probe: bool = True) -> Optional[Tuple[TableMetadata, int]]:
-        """Like refresh(), with the version that was read."""
+        """Like refresh(), with the version that was read.
+
+        Raises:
+            FileNotFoundError: this object has read metadata before, and now there is none.
+        """
         info = self._current_version_info(probe=probe)
         if info is None:
+            if self.current_version > 0:
+                raise FileNotFoundError(
+                    f"The metadata of the table {self.table_path} has disappeared. The table was removed, or "
+                    f"its storage is not available at the moment."
+                )
             return None
         metadata, version = self._read_version_or_newer(*info)
         self._saw_version(version)

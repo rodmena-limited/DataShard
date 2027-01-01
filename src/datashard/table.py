@@ -45,12 +45,13 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
     ):
         from .storage_backend import create_storage_backend
 
-        self.table_path = table_path
         # True when THIS constructor initialised the table (False = it existed).
         self.created = False
 
         # Create storage backend
         self.storage = create_storage_backend(table_path)
+        # Absolute on local storage.
+        self.table_path = table_path = getattr(self.storage, "base_path", table_path)
 
         # Create managers with storage backend
         self.metadata_manager = MetadataManager(table_path, self.storage)
