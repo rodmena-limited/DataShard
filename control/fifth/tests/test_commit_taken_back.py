@@ -177,7 +177,7 @@ def _fail_once(table, patch, n, moment):
         def call(*args, **kwargs):
             if counting:
                 calls.append(name)
-            fails = counting and len(calls) == n and not failed
+            fails = bool(counting) and len(calls) == n and not failed
             if fails:
                 failed.append(name)
             if not fails or moment == "after":
