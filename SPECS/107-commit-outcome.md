@@ -52,13 +52,21 @@
   - Why: garbage collection can have deleted their files.
 - [REQ-30] If the files that the stored version names exist, then the transaction shall keep that version as the newest one.
   - Why: a killed collector left an intent that named the files. The writer took a good commit back, and a second long pause in that step could make the table unreadable.
-- [REQ-31] If an intent names a file of the stored version, then the transaction shall wait until the intent is removed or 11 minutes old.
+- [REQ-31] If an intent names an existing file of the stored version, then the transaction shall wait until the intent is removed or 11 minutes old.
   - Why: the collector sends no delete request later than 10 minutes after the intent (#109 REQ-09), and one minute is left for the last request.
-- [REQ-32] If such an intent remains on S3 and the files exist, then the transaction shall raise `AmbiguousCommitError` and keep its files.
-  - Why: a request that was sent before the collector was killed can still arrive.
+- [REQ-32] If the intent remains and is less than 1 hour old, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+  - Why: the last request of a collector that was suspended or killed can still have an effect. After 1 hour the transaction ignores the intent (#109 REQ-11).
 - [REQ-33] If the creation of the version of REQ-11 takes more than 5 minutes, then the transaction shall raise `AmbiguousCommitError`.
   - Why: other writers can have used that version number meanwhile, and garbage collection can have freed it again. The limit is that of REQ-10.
 - [REQ-34] If the storage fails while the transaction writes the version of REQ-11, then the transaction shall try again, at most 3 times in all.
+- [REQ-35] If a file of the stored version is missing, then the transaction shall commit the version of REQ-11 without the wait of REQ-31.
+  - Why: nobody can read the table until then.
+- [REQ-36] If an interrupt arrives during the wait of REQ-31, then the transaction shall end the wait and report `unknown`.
+- [REQ-37] If a manifest of the stored version exists and cannot be read, then the transaction shall raise `AmbiguousCommitError` and keep that version.
+- [REQ-38] If the version after the version of REQ-11 exists, then the transaction shall not delete the version of REQ-11.
+  - Why: another writer can have built on it, and the version hint can name it.
+- [REQ-39] If the newest version has not changed, then each further try of REQ-34 shall send the same document.
+  - Why: an earlier request can arrive late. The writer then recognises the document as its own.
 
 ## SYNTHESIS
 
@@ -117,3 +125,8 @@
 - [ ] REQ-32: not verified yet
 - [ ] REQ-33: not verified yet
 - [ ] REQ-34: not verified yet
+- [ ] REQ-35: not verified yet
+- [ ] REQ-36: not verified yet
+- [ ] REQ-37: not verified yet
+- [ ] REQ-38: not verified yet
+- [ ] REQ-39: not verified yet

@@ -13,7 +13,7 @@ from .exceptions import (
     GarbageCollectionAborted,
     GarbageCollectionConflict,
 )
-from .gc_intents import wait_until_deletions_end
+from .gc_intents import deletion_is_pending
 from .gc_reachability import Reachability, reader_at
 from .inflight_markers import CLAIM_AGAIN_AFTER_SECONDS, _InflightMixin, _relative
 
@@ -52,34 +52,29 @@ class AttemptFiles:
                 f"Garbage collection deletes manifests of this commit, which took a long pause: {e}"
             ) from e
 
-    def gone(self, metadata: TableMetadata) -> Set[str]:
-        """The files that a snapshot of `metadata` names and that are missing.
+    def named_in(self, metadata: TableMetadata) -> List[str]:
+        """The files of the attempt that a snapshot of `metadata` names. All files of the attempt if
+        one of its manifests is missing.
 
-        For a version that is stored already: a collector that has not read the metadata
-        since then has announced the files that it deletes, so the answer waits for it. The
-        other files of the attempt do not matter. A commit can write a manifest and replace it
-        before the version is stored.
-
-        Raises:
-            AmbiguousCommitError: no file is missing, but a request to delete one can still be
-                on its way to S3.
+        A commit can write a manifest and replace it before the version is stored, and that
+        manifest does not matter any more.
         """
+        resolve = self._owner.file_manager.storage.path_resolver()
+        named = self._files_of(metadata)
+        return [p for p in self._all() if named is None or p in named or resolve(p) in named]
+
+    def can_be_deleted(self, paths: List[str], wait: bool) -> bool:
+        """Whether a collector that has not seen the stored version can still delete one of `paths`.
+        With `wait`, after the time in which a running collector finishes."""
         storage = self._owner.file_manager.storage
-        resolve, named = storage.path_resolver(), self._files_of(metadata)
-        paths = [p for p in self._all() if named is None or p in named or resolve(p) in named]
-        if not paths:
-            return set()
-        announced = wait_until_deletions_end(storage, {name for p in paths for name in (p, resolve(p))})
-        missing = set(storage.missing_files(paths))
-        if announced and not missing and not storage.atomic_write_failures:
-            raise AmbiguousCommitError(
-                "The commit is stored and its files exist. A garbage collection that was stopped has announced "
-                "that it deletes one of them, and its last request can still arrive"
-            )
-        return missing
+        resolve = storage.path_resolver()
+        return bool(paths) and deletion_is_pending(storage, {n for p in paths for n in (p, resolve(p))}, wait)
+
+    def missing(self, paths: List[str]) -> Set[str]:
+        return set(self._owner.file_manager.storage.missing_files(paths)) if paths else set()
 
     def are_named(self, paths: Set[str], metadata: TableMetadata) -> bool:
-        """Whether a snapshot of `metadata` names one of `paths`. True if that is not readable."""
+        """Whether a snapshot of `metadata` names one of `paths`. True if a manifest is missing."""
         named = self._files_of(metadata)
         resolve = self._owner.file_manager.storage.path_resolver()
         return named is None or any(name in named for path in paths for name in (path, resolve(path)))
@@ -97,7 +92,12 @@ class AttemptFiles:
         return True
 
     def _files_of(self, metadata: TableMetadata) -> Optional[Set[str]]:
-        """All files that the snapshots of `metadata` need. None if they cannot be read."""
+        """All files that the snapshots of `metadata` need. None if a manifest is missing.
+
+        Raises:
+            AmbiguousCommitError: a manifest cannot be read for another reason.
+        """
+        error: Optional[GarbageCollectionAborted] = None
         for attempt in range(1, MAX_READ_ATTEMPTS + 1):
             reachable = Reachability(reader_at(self._owner.file_manager, metadata.location))
             try:
@@ -105,7 +105,10 @@ class AttemptFiles:
             except GarbageCollectionAborted as e:
                 if isinstance(e.__cause__, FileNotFoundError):
                     return None
+                error = e
                 time.sleep(0.2 * attempt)
             else:
                 return reachable.manifest_lists | reachable.manifests | reachable.data_files
-        return None
+        raise AmbiguousCommitError(
+            f"The manifests of the commit cannot be read, which would show whether its files exist: {error}"
+        ) from error

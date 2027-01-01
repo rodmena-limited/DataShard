@@ -191,36 +191,59 @@ class _Attempt(_RevertMixin):
         )
         return True
 
-    def settle(self) -> None:
+    def settle(self, wait: bool = True) -> None:
         """Decide whether the stored document is a commit. Returns only if it is.
 
         The create also succeeds when garbage collection has deleted a version that another
         writer committed under this number, or files that this document names. Both need a
-        long attempt. The newest version is read after the files were looked for, so it shows
-        what has replaced them.
+        long attempt. `wait` allows to wait for a collector that is deleting.
         """
         if self.is_reverted():
             raise self.reverted()
         files = self.outcome.files
         late = self.started.seconds() > STALL_SECONDS
-        unprotected = files is not None and files.need_protection()
-        if late or unprotected:
-            gone = files.gone(self.with_own_snapshot_only()) if files is not None and unprotected else set()
-            head = self.newest_version()
-            current = self.check_owner(head, late) if head > self.version else None
-            if files is not None and gone:
-                if current is None or files.are_named(gone, current):
-                    self.revert()
-                elif not self.was_kept(head):
-                    raise AmbiguousCommitError(
-                        f"Garbage collection deleted files of version {self.version}, and no snapshot names them "
-                        f"any more. The versions up to {head} do not show that another commit replaced the rows"
-                    )
+        if files is not None and files.need_protection():
+            self.settle_files(files, late, wait)
+        elif late:
+            self.check_newest(late)
         if self.advance_hint:
             hinted = self.manager._advance_hint(self.version, known=self.hint_state)
             if hinted is not None and hinted > self.version:
                 self.check_owner(hinted, late)
         self.outcome.state = COMMITTED
+
+    def settle_files(self, files: "AttemptFiles", late: bool, wait: bool) -> None:
+        """Find out whether the files that this version names exist and stay. Returns only if they
+        do, or if later commits have replaced them.
+
+        The newest version is read after the files were looked for, so it shows what has
+        replaced them. A missing file is noticed before the wait, because readers fail until
+        the version is taken back.
+        """
+        own = files.named_in(self.with_own_snapshot_only())
+        for waited in (False, True):
+            pending = files.can_be_deleted(own, wait=waited)
+            missing = files.missing(own)
+            head, current = self.check_newest(late)
+            if missing and (current is None or files.are_named(missing, current)):
+                self.revert()
+            if not pending or not wait:
+                break
+        if missing and not self.was_kept(head):
+            raise AmbiguousCommitError(
+                f"Garbage collection deleted files of version {self.version}, and no snapshot names them "
+                f"any more. The versions up to {head} do not show that another commit replaced the rows"
+            )
+        if pending:
+            raise AmbiguousCommitError(
+                f"Version {self.version} is stored. A garbage collection that did not finish has announced that it "
+                f"deletes files of this version, and its last request can still have an effect"
+            )
+
+    def check_newest(self, late: bool) -> Tuple[int, Optional["TableMetadata"]]:
+        """The newest version and, if it is newer than this one and readable, its metadata."""
+        head = self.newest_version()
+        return head, self.check_owner(head, late) if head > self.version else None
 
     def newest_version(self) -> int:
         error: Optional[Exception] = None
@@ -326,13 +349,14 @@ class _Attempt(_RevertMixin):
             logger.warning(f"Could not delete the superseded {self.path_of(version)}: {e}")
 
     def settle_after_interrupt(self) -> None:
-        """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible."""
+        """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible, or would
+        need a long wait."""
         try:
             try:
                 stored = self.storage.read_file(self.path)
             except FileNotFoundError:
                 if self.is_superseded():
-                    self.settle()
+                    self.settle(wait=False)
                 elif self.storage.atomic_write_failures:
                     self.outcome.state = LOST
                 return
@@ -340,7 +364,7 @@ class _Attempt(_RevertMixin):
                 self.outcome.state = LOST
                 return
             self.storage.sync_parent(self.path)
-            self.settle()
+            self.settle(wait=False)
         except ConcurrentModificationException as e:
             logger.warning(f"The interrupted commit did not happen: {e}")
         except BaseException as e:  # noqa: BLE001 - the interrupt is raised by the caller

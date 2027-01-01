@@ -79,23 +79,31 @@ class _RevertMixin:
         raise self.incomplete(f"it could not be reverted: {failure}") from failure
 
     def create_next_version(self) -> None:
-        self.reverting = Stopwatch.start(self.storage.known_clock_ms)
+        """Store the version that takes this one back. An earlier request for it can arrive late, so
+        the same document is sent again as long as the newest version is the same."""
+        started = Stopwatch.start(self.storage.known_clock_ms)
         head = self.newest_version()
-        content = self.manager.encode_metadata(self.without_own_snapshot(head))
-        kept_changes = self.changes_besides_rows() if head > self.version else []
-        self.undone, self.kept_changes = (head + 1, content), kept_changes
-        self.storage.create_exclusive(self.path_of(head + 1), content)
+        if self.is_reverted():
+            return
+        if self.undone is None or self.undone[0] != head + 1:
+            content = self.manager.encode_metadata(self.without_own_snapshot(head))
+            kept_changes = self.changes_besides_rows() if head > self.version else []
+            self.undone, self.kept_changes, self.reverting = (head + 1, content), kept_changes, started
+        version, content = self.undone
+        self.storage.create_exclusive(self.path_of(version), content)
 
     def reverted(self) -> Union[AmbiguousCommitError, ConcurrentModificationException]:
         """The error of this attempt after its snapshot was taken out of the table again.
 
         After another long pause, other writers can have taken the number of that version, and
-        garbage collection can have deleted theirs or the files that were claimed.
+        garbage collection can have deleted theirs or the files that were claimed. A version
+        below a gap is no predecessor of the newest one.
         """
         assert self.undone is not None and self.reverting is not None
         version = self.undone[0]
+        self.storage.clock_ms()  # shows a pause of this host
         if self.reverting.seconds() > STALL_SECONDS:
-            if self.newest_version() > version:
+            if self.newest_version() > version and not self.storage.has_content(self.path_of(version + 1)):
                 self.discard(version)
             return self.incomplete("another long pause followed while it was being reverted")
         self.manager._advance_hint(version)
