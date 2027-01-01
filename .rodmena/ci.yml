@@ -35,3 +35,28 @@ jobs:
           done
           echo "probes without a FAIL line:${silent:- none}"
           [ -z "$silent" ]
+
+  control:
+    name: "The tests of the third review must fail on the code before it"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 15
+    resources: {cpu: 2, memory_mb: 3072}
+    steps:
+      - name: install
+        run: |
+          set -eu
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+      - name: new tests on the old code
+        run: |
+          set -u
+          cd control
+          export PYTHONPATH="$PWD/src"
+          ../.venv/bin/python -c "import datashard; print('under test:', datashard.__file__); assert '/control/src/' in datashard.__file__" || exit 1
+          ../.venv/bin/python -m pytest -c pytest.ini -p no:cacheprovider -q -rf --tb=line \
+            tests/test_commit_repairs.py tests/test_local_durability.py tests/test_gc_intents.py > out.log 2>&1
+          tail -40 out.log | cut -c1-300
+          grep "^FAILED " out.log | sed -E 's/^FAILED (tests\/)?([^[ ]+).*/\2/' | sort | uniq -c | sed -E 's/^ +//' > failed.txt
+          sed -E 's/^ +//' expected.txt | sort > wanted.txt
+          sort failed.txt > got.txt
+          diff wanted.txt got.txt && echo "exactly the expected tests failed"
