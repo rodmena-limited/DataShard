@@ -28,6 +28,15 @@
 - [REQ-12] While `commit` or `rollback` runs, the transaction shall raise `RuntimeError` for every other call.
   - Why: a signal handler that called `rollback` deleted the files of a commit that then reported success.
 - [REQ-13] If the version is stored and the sync of its directory fails, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+- [REQ-17] If the created version is missing and a newer version names its snapshot, then the transaction shall report success.
+  - Why: garbage collection had deleted the superseded version during a pause. An interrupt then reported `not_committed`, and the rollback deleted files that the table used.
+- [REQ-18] If the created version is missing and the newest version does not show its owner, then the transaction shall raise `AmbiguousCommitError` and keep its files.
+- [REQ-19] If files of the created version are missing and no snapshot of the newest version names them, then the transaction shall report success.
+  - Why: other writers had rewritten the files, expired the snapshot and collected the originals. The transaction reported `unknown` for rows that were in the table.
+- [REQ-20] If another writer has expired the snapshot before the version of REQ-11, then the next version shall contain that earlier snapshot again.
+  - Why: the only snapshot left was the one without files.
+- [REQ-21] If other changes of the transaction stay in the version of REQ-11, then the transaction shall raise `AmbiguousCommitError` and name these changes.
+  - Why: a changed property stayed in the table although the transaction reported `not_committed`.
 
 ## SYNTHESIS
 
@@ -68,3 +77,8 @@
 - [ ] REQ-14: not verified yet
 - [ ] REQ-15: not verified yet
 - [ ] REQ-16: not verified yet
+- [ ] REQ-17: not verified yet
+- [ ] REQ-18: not verified yet
+- [ ] REQ-19: not verified yet
+- [ ] REQ-20: not verified yet
+- [ ] REQ-21: not verified yet

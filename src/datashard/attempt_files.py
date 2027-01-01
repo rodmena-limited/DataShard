@@ -3,10 +3,16 @@ The new files that a commit attempt names, and their protection from garbage col
 when the attempt takes long (#107, #109).
 """
 
-from typing import Callable, List
+from typing import Callable, List, Optional, Set
 
-from .exceptions import ConcurrentModificationException, GarbageCollectionConflict
+from .data_structures import TableMetadata
+from .exceptions import (
+    ConcurrentModificationException,
+    GarbageCollectionAborted,
+    GarbageCollectionConflict,
+)
 from .gc_intents import wait_until_unannounced
+from .gc_reachability import Reachability
 from .inflight_markers import CLAIM_AGAIN_AFTER_SECONDS, _InflightMixin, _relative
 
 
@@ -42,19 +48,38 @@ class AttemptFiles:
                 f"Garbage collection deletes manifests of this commit, which took a long pause: {e}"
             ) from e
 
-    def are_complete(self) -> bool:
-        """Whether all files exist and no collector is about to delete one.
+    def gone(self) -> Set[str]:
+        """The files that are missing. All of them if a collector is about to delete one.
 
         For a version that is stored already: a collector that has not read the metadata
         since then has announced the files that it deletes.
         """
         paths = self._all()
         if not paths:
-            return True
+            return set()
         storage = self._owner.file_manager.storage
         resolve = storage.path_resolver()
         try:
             wait_until_unannounced(storage, {name for p in paths for name in (p, resolve(p))})
         except GarbageCollectionConflict:
-            return False
-        return not storage.missing_files(paths)
+            return set(paths)
+        return set(storage.missing_files(paths))
+
+    def are_named(self, paths: Set[str], metadata: TableMetadata) -> bool:
+        """Whether a snapshot of `metadata` names one of `paths`. True if that is not readable."""
+        named = self._files_of(metadata)
+        resolve = self._owner.file_manager.storage.path_resolver()
+        return named is None or any(name in named for path in paths for name in (path, resolve(path)))
+
+    def exist_for(self, metadata: TableMetadata) -> bool:
+        """Whether all files that the snapshots of `metadata` need exist."""
+        named = self._files_of(metadata)
+        return named is not None and not self._owner.file_manager.storage.missing_files(sorted(named))
+
+    def _files_of(self, metadata: TableMetadata) -> Optional[Set[str]]:
+        reachable = Reachability(self._owner.file_manager)
+        try:
+            reachable.add_current(metadata)
+        except GarbageCollectionAborted:
+            return None
+        return reachable.manifest_lists | reachable.manifests | reachable.data_files

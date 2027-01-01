@@ -49,6 +49,10 @@ and upgrade them together.
   (#107).** `commit()` still reported success.
 - **A writer that was suspended for hours inside a commit could report rows that were lost (#107).**
   It now asks the newest version who committed its version.
+- **An interrupt after such a pause could delete the files of committed rows (#107).** It needed other
+  writers that commit during the pause, for example on a shared filesystem whose lock does not reach
+  all hosts. When they had replaced and collected the version of the suspended writer, that writer
+  took its commit for a failed one.
 - **An interrupt could leave the table lock held until the process ended (#108).**
 - **Garbage collection could delete a file while a transaction was committing it (#109).** This
   concerned files passed to `append_files()` and transactions that stayed open for more than 24

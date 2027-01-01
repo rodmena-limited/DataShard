@@ -353,8 +353,10 @@ def test_a_killed_collection_blocks_its_files_for_an_hour(base, monkeypatch):
     assert _rows(root) == [1, 2]
 
 
-def test_a_collection_that_is_suspended_between_two_deletes_stops(base, monkeypatch):
-    """Meanwhile its intent has expired, and a job has used the names again."""
+@pytest.mark.parametrize("clocks", ["of this host", "of the file server"])
+def test_a_collection_that_is_suspended_between_two_deletes_stops(base, monkeypatch, clocks):
+    """Meanwhile its intent has expired, and a job has used the names again. The clocks of a
+    paused virtual machine stand still, and only the file server shows the time."""
     root, data_file = base
     source = (root / "data" / "old.parquet").read_bytes()
     names = ["old", "b", "c"]
@@ -374,7 +376,11 @@ def test_a_collection_that_is_suspended_between_two_deletes_stops(base, monkeypa
                 (root / "data" / f"{name}.parquet").write_bytes(source)
             with load_table(str(root)).new_transaction() as tx:
                 tx.append_files([replace(data_file, file_path=f"data/{name}.parquet") for name in names])
-            _passed(monkeypatch, 2)
+            if clocks == "of this host":
+                _passed(monkeypatch, 2)
+            else:
+                later = time.time() + 2 * HOUR
+                os.utime(root / "data", (later, later))
 
     monkeypatch.setattr(table.storage, "delete_file", suspended_after_one)
     table.garbage_collect()

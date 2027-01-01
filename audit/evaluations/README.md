@@ -49,6 +49,7 @@ Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `
 | probe_v0113_gc_fails_closed | GC deletes nothing when storage cannot answer (local and HTTP faults) | #104 |
 | probe_v0113_failed_writes_release_descriptors | failed writes leak nothing; the warning names real methods | #105 |
 | probe_v0120_commit_outcome | a commit whose answer is lost is a commit (HTTP faults) | #107 |
+| probe_v0120_writer_suspended_after_the_commit | a writer that wakes up after a pause knows that it has committed | #107 |
 | probe_v0120_interrupt_at_any_instruction | an interrupt loses no row, and the exception says what happened | #107, #108 |
 | probe_v0120_killed_processes_and_maintenance | killed processes and maintenance lose no reported append | #107, #109, #110, #112 |
 | probe_v0120_gc_announces_deletes | GC deletes no file that a transaction commits at the same time | #109 |

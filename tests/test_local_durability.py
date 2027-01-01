@@ -117,7 +117,7 @@ def test_an_empty_version_file_is_not_a_version(table):
     assert _hint(table) == 2
 
 
-def test_a_hint_that_names_an_empty_version_is_ignored(table):
+def test_a_hint_that_names_an_empty_version_is_ignored(table, no_links):
     """Clients of 0.11 move the hint to an empty version without reading it."""
     open(_version(table, 3), "w").close()
     _set_hint(table, 3)
@@ -126,6 +126,27 @@ def test_a_hint_that_names_an_empty_version_is_ignored(table):
     table.append_records([{"id": 2}])
     assert _rows(table) == [1, 2]
     assert os.path.getsize(_version(table, 3)) > 0
+
+
+def test_an_empty_version_is_damage_on_a_filesystem_with_hard_links(table):
+    """A version appears there complete or not at all."""
+    table.append_records([{"id": 2}])
+    content = open(_version(table, 3), "rb").read()
+    open(_version(table, 3), "w").close()
+    for path in glob.glob(f"{table.table_path}/**", recursive=True):
+        if os.path.isfile(path):
+            _age(path, 7200)
+    for action in (
+        lambda: load_table(table.table_path).scan(),
+        lambda: table.append_records([{"id": 3}]),
+        table.garbage_collect,
+    ):
+        with pytest.raises(ValueError, match="Expecting value"):
+            action()
+    with open(_version(table, 3), "wb") as f:
+        f.write(content)
+    assert _rows(table) == [1, 2]
+    assert glob.glob(f"{table.table_path}/metadata/.tmp.*") == []
 
 
 def test_a_table_whose_creator_was_killed(tmp_path, monkeypatch):
@@ -173,6 +194,36 @@ def test_a_version_has_the_time_of_its_commit(table, monkeypatch, links):
     table.append_records([{"id": 2}])
     assert os.path.getmtime(_version(table, 2)) < started + 1
     assert os.path.getmtime(_version(table, 3)) >= started - 1
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_version_has_the_time_of_its_commit_after_a_pause_in_the_publication(table, monkeypatch, links):
+    """The writer stops for two hours after it has set the time of its temporary file."""
+    if not links:
+        monkeypatch.setattr(local_backend.os, "link", _refuse_links)
+    step = "link" if links else "replace"
+    real, fired = getattr(os, step), []
+
+    def stop_first(source, target):
+        if target.endswith("v3.metadata.json"):
+            fired.append(1)
+            _age(source, 7200)
+        return real(source, target)
+
+    monkeypatch.setattr(local_backend.os, step, stop_first)
+    started = time.time()
+    table.append_records([{"id": 2}])
+    assert fired == [1]
+    assert os.path.getmtime(_version(table, 3)) >= started - 1
+
+
+def test_a_filesystem_that_refuses_to_set_file_times(table, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(local_backend.os, "utime", refuse)
+    assert table.append_records([{"id": 2}]) is True
+    assert _rows(table) == [1, 2]
 
 
 def _refuse_links(*_args, **_kwargs):
