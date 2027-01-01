@@ -35,7 +35,10 @@ def _is_free(path):
 
 
 def _opcodes(frame_files, body, step):
-    """Raise KeyboardInterrupt before opcode `step` of the traced files. True if it was reached."""
+    """Raise KeyboardInterrupt before opcode `step` of the traced files. True if it was reached.
+
+    Python 3.12 reports opcodes only if a frame asked for them before settrace().
+    """
     count = [0]
 
     def trace(frame, event, _arg):
@@ -49,6 +52,7 @@ def _opcodes(frame_files, body, step):
         return trace
 
     before = sys.gettrace()
+    sys._getframe().f_trace_opcodes = True
     sys.settrace(trace)
     try:
         body()
