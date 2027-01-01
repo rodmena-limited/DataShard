@@ -3,8 +3,9 @@ append that was reported as done stays readable, and one reported as not committ
 
 Writers, a writer of files that are already old, a rewriter that also expires snapshots, two
 collectors with a short grace period and a reader share one local table for AUDIT_SECONDS
-(default 60). About once a second one of them is killed with SIGKILL and started again. The
-second run has no hard links.
+(default 60), and longer until ENOUGH_FILES were collected, up to AUDIT_MAX_SECONDS (default
+240): a run in which nothing was collected shows nothing about collections. About once a second
+one of them is killed with SIGKILL and started again. The second run has no hard links.
 """
 import collections
 import errno
@@ -27,6 +28,8 @@ from datashard import create_table, load_table  # noqa: E402
 
 SCHEMA = H.simple_schema()
 SECONDS = float(os.environ.get("AUDIT_SECONDS", "60"))
+MAX_SECONDS = float(os.environ.get("AUDIT_MAX_SECONDS", "240"))
+ENOUGH_FILES = 20
 GRACE_MS = int(os.environ.get("AUDIT_GRACE_MS", "5000"))
 ROLES = ("append", "append", "append", "old-file", "maintain", "collect", "collect", "read")
 
@@ -48,6 +51,10 @@ def lines_of(directory):
         with open(os.path.join(directory, name)) as f:
             for line in f.read().split("\n")[:-1]:
                 yield line.split()
+
+
+def collected_files(words):
+    return sum(int(w[1]) for w in words if w[0] == "collected")
 
 
 def append_old_file(table, i):
@@ -115,9 +122,11 @@ def run(mode):
             return role, subprocess.Popen([sys.executable, __file__, mode, role, path, logs])
 
         running, kills = [start(role) for role in ROLES], 0
-        end = time.monotonic() + SECONDS
+        started = time.monotonic()
         try:
-            while time.monotonic() < end:
+            while time.monotonic() - started < SECONDS or (
+                time.monotonic() - started < MAX_SECONDS and collected_files(lines_of(logs)) < ENOUGH_FILES
+            ):
                 time.sleep(random.uniform(0.4, 1.6))
                 role, process = running.pop(random.randrange(len(running)))
                 process.send_signal(signal.SIGKILL)
@@ -129,12 +138,13 @@ def run(mode):
                 process.send_signal(signal.SIGKILL)
                 process.wait()
 
+        seconds = time.monotonic() - started
         words = list(lines_of(logs))
         counts = collections.Counter(w[0] for w in words)
         done = {int(w[1]) for w in words if w[0] == "ok"}
         tried = {int(w[1]) for w in words if w[0] == "try"}
         refused = {int(w[3]) for w in words if w[0] == "error" and w[2] == "not_committed"}
-        collected = sum(int(w[1]) for w in words if w[0] == "collected")
+        collected = collected_files(words)
         reads_failed = [" ".join(w[4:])[:160] for w in words if w[:2] == ["error", "read"]]
         errors = collections.Counter((w[1], w[2], w[4]) for w in words if w[0] == "error")
         seen = H.read_ids(path)
@@ -146,7 +156,7 @@ def run(mode):
             kills > 0 and len(done) > 20 and collected > 0 and counts["read"] > 0 and isinstance(seen, list)
             and not done - set(rows) and len(rows) == len(set(rows)) and set(rows) <= tried | {1}
             and not refused & set(rows) and not counts["lost"] and not reads_failed and again is True and healthy,
-            f"{kills} kills, {len(done)} appends done, {len(done - set(rows))} of them lost, "
+            f"{seconds:.0f} s, {kills} kills, {len(done)} appends done, {len(done - set(rows))} of them lost, "
             f"{len(refused & set(rows))} refused but present, {len(rows) - len(set(rows))} twice, "
             f"{counts['rewrote']} rewrites, {counts['expired']} expiries, {counts['compacted']} compactions, "
             f"{counts['collected']} collections deleted {collected} files, "
