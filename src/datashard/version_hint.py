@@ -174,6 +174,13 @@ class _VersionHintMixin:
 
     # ------------------------------------------------------------ resolution
 
+    def _is_reserved(self, version: int) -> bool:
+        """Whether `version` has only an empty file, which is no commit (#112).
+
+        A 0.11 client moves the hint to such a version without reading it.
+        """
+        return self.storage.is_reserved(f"{self.metadata_path}/{metadata_file_name(version)}")
+
     def _metadata_versions_on_disk(self) -> Tuple[Dict[int, str], bool]:
         """({version: filename} for Iceberg-form names, legacy_names_present).
 
@@ -245,11 +252,12 @@ class _VersionHintMixin:
         when the hint lags, and that conflict heals the hint before the retry, so
         the check would only add a round trip to every commit (#86).
 
-        Without a hint the directory is listed. Versions are unique by construction
-        (the commit point is an exclusive create), so nothing is ever ambiguous.
+        Without a hint, or with one that names an empty file, the directory is listed.
+        Versions are unique by construction (the commit point is an exclusive create), so
+        nothing is ever ambiguous.
         """
         hinted = self._read_version_hint()
-        if hinted is not None:
+        if hinted is not None and not self._is_reserved(hinted):
             latest = self.heal_hint(hinted) if probe else hinted
             return latest, metadata_file_name(latest)
         versions, legacy = self._metadata_versions_on_disk()
@@ -268,7 +276,10 @@ class _VersionHintMixin:
             except (FileNotFoundError, ValueError) as e:
                 if isinstance(e, LegacyLayoutError):
                     raise
-            logger.warning(f"Version hint missing for {self.table_path}; using v{top} from the listing")
+            logger.warning(
+                f"The version hint of {self.table_path} is missing or names a version that was never "
+                f"committed; using v{top} from the listing"
+            )
             if self.storage.exists(LEGACY_HINT_PATH):
                 raise LegacyLayoutError(
                     f"The migration of {self.table_path} was interrupted: {LEGACY_HINT_PATH} is still there, and "

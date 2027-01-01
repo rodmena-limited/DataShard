@@ -79,25 +79,30 @@ class _S3ListingMixin(StorageBackend):
         key = self._get_s3_key(path)
         with_s3_retry(lambda: self.s3.delete_object(Bucket=self.bucket, Key=key), f"S3 delete: {key}")
 
-    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> None:
+    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> bool:
         """Bulk delete (DeleteObjects, 1000 keys per request), retried (#67)."""
         keys = [self._get_s3_key(p) for p in paths]
+        requests = retries_in_botocore = 0
         for i in range(0, len(keys), 1000):
             chunk = keys[i : i + 1000]
 
             def delete_op(chunk: List[str] = chunk) -> None:
+                nonlocal requests, retries_in_botocore
                 if guard is not None:
                     guard()
+                requests += 1
                 resp = self.s3.delete_objects(
                     Bucket=self.bucket,
                     Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
                 )
+                retries_in_botocore += resp.get("ResponseMetadata", {}).get("RetryAttempts", 0)
                 errors = resp.get("Errors") or []
                 if errors:
                     raise IOError(f"S3 DeleteObjects reported {len(errors)} error(s): {errors[:3]}")
 
             with self._guarded(guard):
                 with_s3_retry(delete_op, f"S3 bulk delete: {len(chunk)} keys")
+        return retries_in_botocore == 0 and requests == len(range(0, len(keys), 1000))
 
     def _head(self, path: str, purpose: str) -> Dict[str, Any]:
         key = self._get_s3_key(path)

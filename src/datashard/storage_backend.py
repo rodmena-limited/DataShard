@@ -102,6 +102,10 @@ class StorageBackend(ABC):
         name of a metadata version with an empty file before it publishes the content."""
         return self.exists(path)
 
+    def is_reserved(self, path: str) -> bool:
+        """Whether `path` is such an empty file. An object store has none."""
+        return False
+
     @abstractmethod
     def list_files(self, prefix: str) -> List[str]:
         """List files with given prefix"""
@@ -116,15 +120,18 @@ class StorageBackend(ABC):
         """Delete file"""
         pass
 
-    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> None:
+    def delete_files(self, paths: List[str], guard: Optional[Callable[[], None]] = None) -> bool:
         """Delete several files; backends with a bulk primitive override this (#67).
 
         `guard` is called before every request or file. If it raises, nothing more is deleted.
+
+        Returns whether all requests were answered. An unanswered one can still arrive later.
         """
         for path in paths:
             if guard is not None:
                 guard()
             self.delete_file(path)
+        return True
 
     @abstractmethod
     def makedirs(self, path: str, exist_ok: bool = True) -> None:
@@ -170,6 +177,10 @@ class StorageBackend(ABC):
         """Time for new snapshots and metadata, in ms since the epoch. Backends that share a
         server use its clock, so writers on several hosts agree (#115)."""
         return int(time.time() * 1000)
+
+    def known_clock_ms(self) -> float:
+        """The storage's clock as earlier answers showed it, without any I/O."""
+        return time.time() * 1000
 
     @abstractmethod
     def create_lock(self, path: str, timeout: float = 30.0) -> "LockProvider":

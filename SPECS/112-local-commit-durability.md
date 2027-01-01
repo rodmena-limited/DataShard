@@ -19,6 +19,12 @@
 - [REQ-09] If the hinted version is missing and no newer version exists, then the version resolver shall raise an error.
   - Why: an older version would hide committed rows.
 - [REQ-10] If the sync of a directory fails with an I/O error, then the local backend shall raise the error.
+- [REQ-11] If the hint names an empty version file, then the version resolver shall return the newest version that has content.
+  - Why: a 0.11 client moves the hint to an empty version, and no client could read the table afterwards.
+- [REQ-12] The local backend shall set the time of a version file immediately before it publishes the version.
+  - Why: garbage collection takes that time for the moment an older version stopped being current.
+- [REQ-13] If another process has reserved version 1 without content for 5 seconds, then `create_table` shall raise `TableExistsError`.
+  - Why: `create_table` returned a table without metadata.
 
 ## SYNTHESIS
 
@@ -52,3 +58,6 @@
 - [ ] REQ-08: not verified yet
 - [ ] REQ-09: not verified yet
 - [ ] REQ-10: not verified yet
+- [ ] REQ-11: not verified yet
+- [ ] REQ-12: not verified yet
+- [ ] REQ-13: not verified yet

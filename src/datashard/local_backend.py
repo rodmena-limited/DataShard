@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .disk_utils import (
+    STORAGE_FULL,
     check_disk_space,
     estimate_write_size,
     fsync_directory,
@@ -41,8 +42,6 @@ _NO_HARD_LINKS = frozenset({
 # The process that created it removes it after a failure only within the second one.
 ABANDONED_PLACEHOLDER_SECONDS = 60.0
 OWN_PLACEHOLDER_SECONDS = 30.0
-
-_STORAGE_FULL = frozenset({errno.ENOSPC, errno.EDQUOT})
 
 
 def _raise_unless_missing(error: OSError) -> None:
@@ -207,14 +206,14 @@ class LocalStorageBackend(StorageBackend):
         except FileNotFoundError:
             return
         except OSError as e:
-            if e.errno not in _STORAGE_FULL:
+            if e.errno not in STORAGE_FULL:
                 raise
             logger.warning(f"Disk full: the clock of {self.base_path} is taken to be this host's clock")
             return
         try:
             self._write_synced(fd, b"0")
         except OSError as e:
-            if e.errno not in _STORAGE_FULL:
+            if e.errno not in STORAGE_FULL:
                 raise
             logger.warning(f"Disk full: the clock of {self.base_path} is taken to be this host's clock")
         finally:
@@ -232,6 +231,9 @@ class LocalStorageBackend(StorageBackend):
             self._read_clock()
         return int(self._clock.now() * 1000)
 
+    def known_clock_ms(self) -> float:
+        return self._clock.now() * 1000
+
     def create_exclusive(self, path: str, content: bytes) -> None:
         """Create-if-absent: a complete temporary file gets the final name in one step.
 
@@ -243,6 +245,8 @@ class LocalStorageBackend(StorageBackend):
         full_path = self._resolve_path(path)
         temp_path = self._write_temporary(full_path, content)
         try:
+            # Garbage collection takes the time of a version for the moment it became current.
+            os.utime(temp_path)
             try:
                 os.link(temp_path, full_path)
             except FileExistsError as e:
@@ -313,6 +317,9 @@ class LocalStorageBackend(StorageBackend):
 
     def has_content(self, path: str) -> bool:
         return bool(_size_or_none(self._resolve_path(path)))
+
+    def is_reserved(self, path: str) -> bool:
+        return _size_or_none(self._resolve_path(path)) == 0
 
     @property
     def atomic_write_failures(self) -> bool:

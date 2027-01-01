@@ -13,6 +13,7 @@ this second set that is missing or damaged is skipped, because nobody can read i
 The manifest list of a snapshot is written before the version that commits it, and after
 the version that the commit was built on. A snapshot that was committed since the cutoff
 therefore has a list that is not older than the version that was current at the cutoff.
+If no version is newer than the cutoff, there is no such snapshot.
 """
 
 import json
@@ -106,7 +107,9 @@ class Reachability:
                 f"Nothing was deleted."
             )
 
-        needed_since = min([cutoff_ms, *(mtime_ms for _v, mtime_ms, path in versions if path == oldest_needed)])
+        needed_since = cutoff_ms
+        if any(mtime_ms > cutoff_ms for _version, mtime_ms, _path in versions):
+            needed_since = min([cutoff_ms, *(mtime_ms for _v, mtime_ms, path in versions if path == oldest_needed)])
         locations = metadata_manager.known_locations() + ([metadata.location] if metadata else [])
         reader = FileManager(
             self.file_manager.table_path,

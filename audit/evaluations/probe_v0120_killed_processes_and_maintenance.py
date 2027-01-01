@@ -3,7 +3,7 @@ append that was reported as done stays readable, and one reported as not committ
 
 Writers, a writer of files that are already old, a rewriter that also expires snapshots, two
 collectors with a short grace period and a reader share one local table for AUDIT_SECONDS
-(default 30). About once a second one of them is killed with SIGKILL and started again. The
+(default 60). About once a second one of them is killed with SIGKILL and started again. The
 second run has no hard links.
 """
 import collections
@@ -26,8 +26,8 @@ H.quiet_logs("CRITICAL")
 from datashard import create_table, load_table  # noqa: E402
 
 SCHEMA = H.simple_schema()
-SECONDS = float(os.environ.get("AUDIT_SECONDS", "30"))
-GRACE_MS = int(os.environ.get("AUDIT_GRACE_MS", "10000"))
+SECONDS = float(os.environ.get("AUDIT_SECONDS", "60"))
+GRACE_MS = int(os.environ.get("AUDIT_GRACE_MS", "5000"))
 ROLES = ("append", "append", "append", "old-file", "maintain", "collect", "collect", "read")
 
 
@@ -63,14 +63,6 @@ def append_old_file(table, i):
     return table.append_data([replace(data_file, file_path=name)])
 
 
-def maintain(table):
-    random.choice([
-        lambda: table.rewrite_data_files(min_input_files=2),
-        lambda: table.expire_snapshots(retain_last=2),
-        table.compact_manifests,
-    ])()
-
-
 def work(role, path, logs):
     """Runs in its own process until it is killed."""
     with open(os.path.join(logs, f"{role}-{os.getpid()}"), "a", buffering=1) as log:
@@ -83,8 +75,12 @@ def work(role, path, logs):
                     table.append_records(row(i)) if role == "append" else append_old_file(table, i)
                     log.write(f"ok {i}\n")
                 elif role == "maintain":
-                    maintain(table)
-                    log.write("maintained\n")
+                    table.rewrite_data_files(min_input_files=2)
+                    log.write("rewrote\n")
+                    table.expire_snapshots(retain_last=2)
+                    log.write("expired\n")
+                    table.compact_manifests()
+                    log.write("compacted\n")
                     time.sleep(0.2)
                 elif role == "collect":
                     stats = table.garbage_collect(grace_period_ms=GRACE_MS, allow_short_grace=True)
@@ -152,7 +148,9 @@ def run(mode):
             and not refused & set(rows) and not counts["lost"] and not reads_failed and again is True and healthy,
             f"{kills} kills, {len(done)} appends done, {len(done - set(rows))} of them lost, "
             f"{len(refused & set(rows))} refused but present, {len(rows) - len(set(rows))} twice, "
-            f"{collected} files collected, {counts['read']} reads, {reads_failed[:2]} failed, next append {again}, "
+            f"{counts['rewrote']} rewrites, {counts['expired']} expiries, {counts['compacted']} compactions, "
+            f"{counts['collected']} collections deleted {collected} files, "
+            f"{counts['read']} reads, {reads_failed[:2]} failed, next append {again}, "
             f"verified {healthy}, errors {dict(errors)}{'' if rows else ', table ' + str(seen)}",
         )
 

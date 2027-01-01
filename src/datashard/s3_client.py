@@ -77,3 +77,6 @@ class _S3ClientMixin:
     def now_ms(self) -> int:
         """Time for new snapshots and metadata, on the clock of the S3 server (#115)."""
         return int(self._clock.now() * 1000)
+
+    def known_clock_ms(self) -> float:
+        return self._clock.now() * 1000

@@ -12,7 +12,8 @@ locks. Several of them could lose committed rows or leave a table unreadable.
 
 Upgrade the processes that run `garbage_collect()` first, because an older collector does not
 respect the new protections. The table format is unchanged, and 0.11 and 0.12 clients can work on
-one table.
+one table. The exception is a filesystem without hard links, such as exFAT. Stop all writers there
+and upgrade them together.
 
 ### Changed behaviour
 - **The space of an expired snapshot is freed one grace period later (#110).** The first collection
@@ -52,11 +53,16 @@ one table.
 - **Garbage collection could delete a file while a transaction was committing it (#109).** This
   concerned files passed to `append_files()` and transactions that stayed open for more than 24
   hours. The collector now announces its deletes, and the writer checks for them before it commits.
+  The writer also asks the storage for the time, because both clocks of a virtual machine stand still
+  while its host pauses it.
 - **Garbage collection deleted files that a running scan still needed (#110).**
 - **A long transaction failed when its base snapshot had expired (#111).** It now retries on the
   current version.
 - **A full disk could leave a partial metadata version on a filesystem without hard links (#112).**
 - **A reader that stalled could move the version hint back to a deleted version (#112).**
+- **`create_table` could return a table without metadata (#112).** This happened on a filesystem
+  without hard links when another process had been killed while it created the same table. It now
+  raises `TableExistsError`, and a call a minute later creates the table.
 - **New directories were not synced into their parent (#112).** A power failure shortly after
   `create_table` could lose the table.
 - **One lost answer from S3 blocked the table lock for 60 seconds (#113).** Three refused requests in

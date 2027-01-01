@@ -23,7 +23,7 @@ from .version_hint import metadata_file_name, previous_versions_max
 
 if TYPE_CHECKING:
     from .attempt_files import AttemptFiles
-    from .data_structures import TableMetadata
+    from .data_structures import Snapshot, TableMetadata
     from .metadata_manager import MetadataManager
 
 logger = get_logger(__name__)
@@ -82,6 +82,8 @@ class _Attempt:
         self.advance_hint = advance_hint
         self.path = self.path_of(version)
         self.content = manager.encode_metadata(metadata)
+        # Path and content of the version that reverts this one, set before it is created.
+        self.undone: Optional[Tuple[str, bytes]] = None
 
     def path_of(self, version: int) -> str:
         return f"{self.manager.metadata_path}/{metadata_file_name(version)}"
@@ -153,6 +155,8 @@ class _Attempt:
         writer committed under this number, or files that this document names. Both need a
         long attempt.
         """
+        if self.is_reverted():
+            raise self.lose(f"Version {self.version} was reverted")
         files = self.outcome.files
         late = self.started.seconds() > STALL_SECONDS
         unprotected = files is not None and files.need_protection()
@@ -160,7 +164,7 @@ class _Attempt:
             head = self.newest_version()
             if head > self.version:
                 self.check_owner(head, late)
-            elif files is not None and unprotected and not files.are_complete():
+            if files is not None and unprotected and not files.are_complete():
                 self.revert()
         if self.advance_hint:
             hinted = self.manager._advance_hint(self.version, known=self.hint_state)
@@ -195,6 +199,8 @@ class _Attempt:
             raise AmbiguousCommitError(
                 f"Version {self.version} was stored when the table was at version {head}, which cannot be read: {e}"
             ) from e
+        if head == self.version:
+            return
         own = self.is_named_in(current)
         if own is False:
             self.discard()
@@ -209,14 +215,17 @@ class _Attempt:
                 f"does not show who committed it"
             )
 
+    def own_snapshot(self) -> Optional["Snapshot"]:
+        known = {s.snapshot_id for s in self.base.snapshots}
+        return next((s for s in self.metadata.snapshots if s.snapshot_id not in known), None)
+
     def is_named_in(self, current: "TableMetadata") -> Optional[bool]:
         """Whether `current` was built on this document. None if it does not show that."""
         if current.table_uuid != self.metadata.table_uuid:
             return False
         if self.base is self.metadata:
             return True
-        known = {s.snapshot_id for s in self.base.snapshots}
-        own = next((s for s in self.metadata.snapshots if s.snapshot_id not in known), None)
+        own = self.own_snapshot()
         if own is not None:
             if any(s.snapshot_id == own.snapshot_id for s in current.snapshots):
                 return True
@@ -235,27 +244,65 @@ class _Attempt:
             logger.warning(f"Could not delete the superseded {self.path}: {e}")
 
     def revert(self) -> None:
-        """Put the base on top of this version, whose files are gone, and lose the attempt.
+        """Take the snapshot of this version, whose files are gone, out of the table again.
 
-        Deleting the version instead could leave a version hint that names nothing.
+        Deleting the version instead could leave a version hint that names nothing. If other
+        writers have added files since, their snapshots are built on the missing ones.
         """
-        undone = deepcopy(self.base)
-        undone.last_sequence_number = max(self.base.last_sequence_number, self.metadata.last_sequence_number)
-        undone.last_updated_ms = max(self.storage.now_ms(), self.metadata.last_updated_ms + 1)
-        undone.metadata_log = list(self.metadata.metadata_log)
-        self.manager._append_metadata_log(undone, self.metadata, metadata_file_name(self.version))
-        try:
-            self.storage.create_exclusive(self.path_of(self.version + 1), self.manager.encode_metadata(undone))
-        except Exception as e:
-            raise AmbiguousCommitError(
-                f"Version {self.version} was stored after a long pause, garbage collection has deleted files "
-                f"that it names, and it could not be reverted: {e}"
-            ) from e
-        self.manager._advance_hint(self.version + 1)
-        raise self.lose(
-            f"Garbage collection deleted files of version {self.version} during a long pause; version "
-            f"{self.version + 1} reverts it"
+        for _ in range(MAX_CREATE_ATTEMPTS):
+            head = self.newest_version()
+            path = self.path_of(head + 1)
+            self.undone = (path, self.manager.encode_metadata(self.without_own_snapshot(head)))
+            try:
+                self.storage.create_exclusive(*self.undone)
+            except Exception as e:
+                if not self.is_reverted():
+                    if isinstance(e, CASConflictError):
+                        continue
+                    raise self.incomplete(f"it could not be reverted: {e}") from e
+            self.manager._advance_hint(head + 1)
+            raise self.lose(
+                f"Garbage collection deleted files of version {self.version} during a long pause; version "
+                f"{head + 1} reverts it"
+            )
+        raise self.incomplete("it could not be reverted, because other writers committed each time")
+
+    def incomplete(self, reason: str) -> AmbiguousCommitError:
+        return AmbiguousCommitError(
+            f"Version {self.version} was stored after a long pause, garbage collection has deleted files "
+            f"that it names, and {reason}"
         )
+
+    def without_own_snapshot(self, head: int) -> "TableMetadata":
+        """The document that follows version `head` and no longer has the snapshot of this attempt."""
+        if head == self.version:
+            latest = self.metadata
+            undone = deepcopy(self.base)
+        else:
+            latest = self.manager._read_metadata_file(self.path_of(head))
+            own, before = self.own_snapshot(), self.base.current_snapshot_id
+            undone = deepcopy(latest)
+            undone.snapshots = [s for s in latest.snapshots if own is None or s.snapshot_id != own.snapshot_id]
+            if own is None or latest.current_snapshot_id != own.snapshot_id or (
+                before not in (None, -1) and all(s.snapshot_id != before for s in undone.snapshots)
+            ):
+                raise self.incomplete(f"other writers have built version {head} on it. Files are missing in the table")
+            undone.snapshot_log = [e for e in latest.snapshot_log if e.snapshot_id != own.snapshot_id]
+            undone.current_snapshot_id = before
+        undone.last_sequence_number = max(undone.last_sequence_number, latest.last_sequence_number)
+        undone.last_updated_ms = max(self.storage.now_ms(), latest.last_updated_ms + 1)
+        undone.metadata_log = list(latest.metadata_log)
+        self.manager._append_metadata_log(undone, latest, metadata_file_name(head))
+        return undone
+
+    def is_reverted(self) -> bool:
+        if self.undone is None:
+            return False
+        path, content = self.undone
+        try:
+            return self.storage.read_file(path) == content
+        except FileNotFoundError:
+            return False
 
     def settle_after_interrupt(self) -> None:
         """Find the outcome after an interrupt. It stays IN_DOUBT if that is not possible."""

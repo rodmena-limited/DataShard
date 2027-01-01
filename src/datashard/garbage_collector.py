@@ -10,18 +10,20 @@ Safety model (fail closed):
   the metadata was read was in flight, and marked, when the markers were read (#57).
 - The grace period counts from the moment a file became unreachable, so a reader that
   started before a snapshot expired can finish (#110, gc_reachability.py).
-- Data files are announced in an intent before they are deleted, and markers and metadata
-  are read again in between. Writers check the intents before they commit files that
-  already existed (#109, gc_intents.py).
+- Data files and manifests are announced in an intent before they are deleted, and markers
+  and metadata are read again in between. Writers check the intents before they commit
+  files that a collector may have on its list (#109, gc_intents.py).
 - A file is deleted only for a short time after that second look. A collection that was
   suspended for longer leaves the rest to the next one.
 """
 
 import logging
 import time
-from typing import Dict, List, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .data_structures import TableMetadata
+from .disk_utils import STORAGE_FULL
+from .elapsed import Stopwatch
 from .exceptions import GarbageCollectionAborted
 from .file_manager import FileManager
 from .gc_inflight import INFLIGHT_PATH, Protection, load_protection
@@ -141,7 +143,7 @@ class GarbageCollector:
                 f"{self.table_path}' again. Nothing was deleted."
             )
         logger.info(f"Starting garbage collection for {self.table_path}")
-        run.reachable.add_current(metadata)
+        run.reachable.add_current(run.same_table(metadata))
 
         meta_dir = self.metadata_manager.metadata_path
         oldest_needed = None
@@ -155,10 +157,11 @@ class GarbageCollector:
             f"{len(run.protection)} in flight"
         )
 
-        # Metadata first: it needs no intent, and it makes room for one on a full disk.
+        # Old versions first: they need no intent, and they make room for one on a full disk.
+        stats["metadata_files"] = self._delete_metadata_files(run, oldest_needed, cutoff_ms)
         stats["manifest_files"] = run.delete_manifests(self._list(meta_dir), cutoff_ms)
-        stats["metadata_files"] = self._delete_metadata_files(metadata, oldest_needed, cutoff_ms)
         stats["data_files"] = run.delete_data_files(self._list("data"), cutoff_ms)
+        run.remove_expired_intents()
 
         logger.info(f"Garbage collection complete. Deleted: {stats}")
         return stats
@@ -201,9 +204,7 @@ class GarbageCollector:
         parent = path.rpartition("/")[0]
         return parent in (self.file_manager.metadata_path, self.file_manager.legacy_manifests_path)
 
-    def _delete_metadata_files(
-        self, metadata: TableMetadata, oldest_needed: "str | None", cutoff_ms: float
-    ) -> int:
+    def _delete_metadata_files(self, run: "_Run", oldest_needed: Optional[str], cutoff_ms: float) -> int:
         """Delete superseded metadata versions and temporary files older than the cutoff (#68).
 
         Kept are the versions within write.metadata.previous-versions-max of the current
@@ -216,7 +217,7 @@ class GarbageCollector:
         gap, which readers rely on when they look for a newer version (#112).
         """
         meta_dir = self.metadata_manager.metadata_path
-        metadata = self.metadata_manager.refresh() or metadata
+        metadata = run.same_table(self.metadata_manager.refresh())
         current_version = self.metadata_manager.current_version
         oldest_kept_version = current_version - previous_versions_max(metadata.properties)
 
@@ -243,13 +244,23 @@ class GarbageCollector:
         for version, path, mtime_ms in sorted(versions):
             if path in keep or version >= oldest_kept_version or mtime_ms >= cutoff_ms:
                 break
-            if not self._delete(path):
+            if not self._is_still_old(path, cutoff_ms) or not self._delete(path):
                 break
             deleted += 1
         deleted += sum(self._delete(path) for path in leftovers)
         if deleted:
             logger.info(f"Deleted {deleted} superseded metadata file(s) under {meta_dir}")
         return deleted
+
+    def _is_still_old(self, path: str, cutoff_ms: float) -> bool:
+        """Whether `path` is not a file of a table that was created here since the listing."""
+        try:
+            return self.storage.get_modified_time(path) * 1000 < cutoff_ms
+        except FileNotFoundError:
+            return True
+        except Exception as e:  # noqa: BLE001 - the next collection tries again
+            logger.warning(f"Cannot read the age of {path}: {e}")
+            return False
 
     def _delete(self, path: str) -> bool:
         try:
@@ -271,6 +282,7 @@ class _Run:
         self.resolve = self.storage.path_resolver()
         self.reachable = Reachability(collector.file_manager)
         self.protection = Protection()
+        self.table_uuid: Optional[str] = None
         self._read_markers()
 
     def _read_markers(self) -> None:
@@ -281,11 +293,17 @@ class _Run:
     def look_again(self) -> None:
         """Read the markers, and then the metadata if there is a newer version."""
         self._read_markers()
-        manager = self.collector.metadata_manager
-        metadata = manager.refresh()
+        self.reachable.add_current(self.same_table(self.collector.metadata_manager.refresh()))
+
+    def same_table(self, metadata: Optional[TableMetadata]) -> TableMetadata:
+        """`metadata`, if it still belongs to the table that this collection started on."""
         if metadata is None:
             raise GarbageCollectionAborted("Aborting GC: the table metadata has disappeared")
-        self.reachable.add_current(metadata)
+        if self.table_uuid is None:
+            self.table_uuid = metadata.table_uuid
+        if metadata.table_uuid != self.table_uuid:
+            raise GarbageCollectionAborted("Aborting GC: the table was removed and created again meanwhile")
+        return metadata
 
     def _kept(self, path: str) -> bool:
         """Whether `path`, or the file a symbolic link at `path` resolves to, is kept."""
@@ -297,84 +315,92 @@ class _Run:
     def delete_data_files(self, listing: List[Tuple[str, float]], cutoff_ms: float) -> int:
         """Delete the data files that nobody needs. Returns how many were deleted."""
         candidates = [path for path, mtime in listing if mtime * 1000 < cutoff_ms and not self._kept(path)]
-        deleted = 0
-        for start in range(0, len(candidates), MAX_PATHS_PER_INTENT):
-            batch = candidates[start : start + MAX_PATHS_PER_INTENT]
-            window = DeletionWindow()
-            intent = self._announce(batch)
-            try:
-                self.look_again()
-            except BaseException:
-                self.collector._delete(intent)
-                raise
-            gone, settled = self._delete_within(window, [path for path in batch if not self._kept(path)])
-            deleted += gone
-            if settled:
-                self.collector._delete(intent)
-        self._remove_expired_intents()
+        deleted = self._announce_and_delete(candidates, self._kept)
         if deleted:
             logger.info(f"Deleted {deleted} orphan file(s) under data")
         return deleted
-
-    def _announce(self, paths: List[str]) -> str:
-        try:
-            return write_intent(self.storage, {name for path in paths for name in (path, self.resolve(path))})
-        except Exception as e:
-            raise GarbageCollectionAborted(
-                f"Aborting GC: cannot write a deletion intent under {INTENT_PATH}: {e}. "
-                f"{len(paths)} or more orphan data files were not deleted."
-            ) from e
-
-    def _delete_within(self, window: DeletionWindow, paths: List[str]) -> Tuple[int, bool]:
-        """Delete `paths` while `window` is open. Returns how many are gone, and whether no
-        request can still be on its way."""
-        if not paths:
-            return 0, True
-        try:
-            self.storage.delete_files(paths, guard=window)
-            return len(paths), True
-        except DeletionWindowClosed:
-            return self._stop_deleting(paths)
-        except Exception as e:  # noqa: BLE001 - one file must not keep the others
-            logger.warning(f"Could not delete {len(paths)} files at once, deleting one by one: {e}")
-        gone = 0
-        settled = True
-        for path in paths:
-            try:
-                self.storage.delete_files([path], guard=window)
-                gone += 1
-            except DeletionWindowClosed:
-                return self._stop_deleting(paths)
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Failed to delete orphan {path}: {e}")
-                settled = settled and (self.storage.atomic_write_failures or is_permanent_s3_error(e))
-        return gone, settled
-
-    def _stop_deleting(self, paths: List[str]) -> Tuple[int, bool]:
-        logger.warning("This collection was suspended or takes too long; the next one deletes the other files")
-        return len(self.storage.missing_files(paths)), self.storage.atomic_write_failures
-
-    def _remove_expired_intents(self) -> None:
-        """Remove the intents of collections that were killed (#109)."""
-        for path, mtime in self.collector._list(INTENT_PATH):
-            if mtime * 1000 < self.gc_start_ms - INTENT_LIFETIME_SECONDS * 1000:
-                self.collector._delete(path)
 
     def delete_manifests(self, listing: List[Tuple[str, float]], cutoff_ms: float) -> int:
         """Delete the manifests and manifest lists that nobody needs."""
         candidates = [
             path for path, mtime in listing
             if mtime * 1000 < cutoff_ms and self.collector.is_manifest_candidate(path)
+            and not self._kept_manifest(path)
         ]
-        kept = self._kept_manifest
-        if all(kept(path) for path in candidates):
-            return 0
-        window = DeletionWindow()
-        self.look_again()
-        deleted, _settled = self._delete_within(window, [path for path in candidates if not kept(path)])
+        deleted = self._announce_and_delete(candidates, self._kept_manifest)
         if deleted:
             logger.info(f"Deleted {deleted} orphan manifest(s)")
         return deleted
+
+    def _announce_and_delete(self, candidates: List[str], kept: Callable[[str], bool]) -> int:
+        deleted = 0
+        remaining, size = candidates, MAX_PATHS_PER_INTENT
+        while remaining:
+            batch = remaining[:size]
+            window = DeletionWindow(Stopwatch.start(self.storage.known_clock_ms))
+            try:
+                intent = write_intent(
+                    self.storage, {name for path in batch for name in (path, self.resolve(path))}
+                )
+            except Exception as e:
+                if size > 1 and isinstance(e, OSError) and e.errno in STORAGE_FULL:
+                    size = max(size // 10, 1)
+                    continue
+                raise GarbageCollectionAborted(
+                    f"Aborting GC: cannot write a deletion intent under {INTENT_PATH}: {e}. "
+                    f"{len(remaining)} or more orphan files were not deleted."
+                ) from e
+            try:
+                self.look_again()
+            except BaseException:
+                self.collector._delete(intent)
+                raise
+            gone, settled = self._delete_within(window, [path for path in batch if not kept(path)])
+            deleted += gone
+            if settled:
+                self.collector._delete(intent)
+            remaining, size = remaining[size:], MAX_PATHS_PER_INTENT
+        return deleted
+
+    def _delete_within(self, window: DeletionWindow, paths: List[str]) -> Tuple[int, bool]:
+        """Delete `paths` while `window` is open. Returns how many are gone, and whether no
+        request can still be on its way."""
+        if not paths:
+            return 0, True
+        self.storage.clock_ms()  # shows the window a pause of this host
+        settled = True
+        try:
+            settled = self.storage.delete_files(paths, guard=window)
+            return len(paths), settled
+        except DeletionWindowClosed:
+            return self._stop_deleting(paths)
+        except Exception as e:  # noqa: BLE001 - one file must not keep the others
+            settled = self._is_answered(e)
+            logger.warning(f"Could not delete {len(paths)} files at once, deleting one by one: {e}")
+        gone = 0
+        for path in paths:
+            try:
+                settled = self.storage.delete_files([path], guard=window) and settled
+                gone += 1
+            except DeletionWindowClosed:
+                return self._stop_deleting(paths)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Failed to delete orphan {path}: {e}")
+                settled = settled and self._is_answered(e)
+        return gone, settled
+
+    def _is_answered(self, error: Exception) -> bool:
+        return self.storage.atomic_write_failures or is_permanent_s3_error(error)
+
+    def _stop_deleting(self, paths: List[str]) -> Tuple[int, bool]:
+        logger.warning("This collection was suspended or takes too long; the next one deletes the other files")
+        return len(self.storage.missing_files(paths)), self.storage.atomic_write_failures
+
+    def remove_expired_intents(self) -> None:
+        """Remove the intents of collections that were killed (#109)."""
+        for path, mtime in self.collector._list(INTENT_PATH):
+            if mtime * 1000 < self.gc_start_ms - INTENT_LIFETIME_SECONDS * 1000:
+                self.collector._delete(path)
 
     def _kept_manifest(self, path: str) -> bool:
         return any(

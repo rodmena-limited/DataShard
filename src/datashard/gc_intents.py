@@ -1,9 +1,10 @@
 """
 Deletion intents of the garbage collector (#109).
 
-Before the collector deletes data files it writes their paths to an intent, and then reads
-the in-flight markers and the metadata again. A writer writes its marker first and then
-reads the intents. Each side announces before it looks, so at least one sees the other.
+Before the collector deletes data files or manifests it writes their paths to an intent,
+and then reads the in-flight markers and the metadata again. A writer writes its marker
+first and then reads the intents. Each side announces before it looks, so at least one
+sees the other.
 
 A collector may delete the files of an intent for a short time only, counted from before
 the intent was written, and checks that time before every request. An intent that is much
@@ -14,7 +15,7 @@ collection removes it.
 import json
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Collection, FrozenSet, Iterable, List, Optional, Set
 
 from .elapsed import Stopwatch
@@ -46,7 +47,7 @@ class DeletionWindow:
     """The time in which a collector may delete what it has announced. Call it before every
     request."""
 
-    opened: Stopwatch = field(default_factory=Stopwatch.start)
+    opened: Stopwatch
 
     def __call__(self) -> None:
         if self.opened.seconds() > DELETE_WINDOW_SECONDS:

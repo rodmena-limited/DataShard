@@ -233,12 +233,53 @@ def test_a_snapshot_whose_commit_waited_is_kept(table, pause):
         tx.append_data([{"id": 9}])
         tx.delete_files([f.file_path for f in files])
     table.expire_snapshots(retain_last=1)
-    assert load_table(table.table_path).garbage_collect()["data_files"] == 3
+    assert load_table(table.table_path).garbage_collect()["data_files"] == 0
     assert all(reader.storage.exists(f.file_path) for f in files)
     assert len(reader._get_all_data_files(metadata)) == 1
     _shift(table, 2 * HOUR)
-    assert load_table(table.table_path).garbage_collect()["data_files"] == 1
+    assert load_table(table.table_path).garbage_collect()["data_files"] == 4
     assert _rows(table) == [9]
+
+
+def _abandon_a_transaction(table, monkeypatch):
+    """Leave the files of a process that was killed before its commit, without its markers."""
+    def files():
+        return {p for p in glob.glob(table.table_path + "/**", recursive=True) if os.path.isfile(p)}
+
+    before, left = files(), {}
+
+    def killed(_metadata):
+        for path in files() - before:
+            if path.endswith((".parquet", ".avro")):
+                with open(path, "rb") as f:
+                    left[path] = f.read()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(table.metadata_manager, "encode_metadata", killed)
+        with pytest.raises(KeyboardInterrupt):
+            table.append_records([{"id": 9}])
+    for path, content in left.items():
+        assert not os.path.exists(path)
+        with open(path, "wb") as f:
+            f.write(content)
+    assert len(left) == 3
+
+
+@pytest.mark.parametrize("committed_since", [False, True])
+def test_the_files_of_a_killed_transaction_are_deleted(table, monkeypatch, committed_since):
+    """Its manifest list is newer than the version at the cutoff. If another version follows
+    within the grace period, that version could have committed the list, and the files stay until
+    the grace period of that version has passed."""
+    _abandon_a_transaction(table, monkeypatch)
+    _shift(table, 2 * HOUR)
+    if committed_since:
+        table.append_records([{"id": 3}])
+        assert table.garbage_collect()["data_files"] == 0
+        _shift(table, 2 * HOUR)
+    deleted = table.garbage_collect()
+    assert (deleted["data_files"], deleted["manifest_lists"] + deleted["manifest_files"]) == (1, 2)
+    assert _rows(table) == ([0, 1, 2, 3] if committed_since else [0, 1, 2])
 
 
 def test_an_empty_version_file_is_not_the_version_at_the_cutoff(table):

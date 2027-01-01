@@ -17,7 +17,9 @@ from datashard import (
     disk_utils,
     load_table,
     local_backend,
+    table as table_module,
 )
+from datashard.metadata_manager import TableExistsError
 from datashard.storage_backend import CASConflictError
 
 from .commit_helpers import NoLock
@@ -113,6 +115,68 @@ def test_an_empty_version_file_is_not_a_version(table):
     os.remove(f"{table.table_path}/metadata/version-hint.text")
     assert _rows(table) == [1]
     assert _hint(table) == 2
+
+
+def test_a_hint_that_names_an_empty_version_is_ignored(table):
+    """Clients of 0.11 move the hint to an empty version without reading it."""
+    open(_version(table, 3), "w").close()
+    _set_hint(table, 3)
+    assert _rows(table) == [1]
+    _age(_version(table, 3), 61)
+    table.append_records([{"id": 2}])
+    assert _rows(table) == [1, 2]
+    assert os.path.getsize(_version(table, 3)) > 0
+
+
+def test_a_table_whose_creator_was_killed(tmp_path, monkeypatch):
+    monkeypatch.setattr(table_module, "CREATION_WAIT_SECONDS", 0.3)
+    root = tmp_path / "new"
+    (root / "metadata").mkdir(parents=True)
+    first = root / "metadata" / "v1.metadata.json"
+    first.touch()
+    with pytest.raises(TableExistsError, match="has not finished"):
+        create_table(str(root), SCHEMA)
+    _age(first, 61)
+    table = create_table(str(root), SCHEMA)
+    table.append_records([{"id": 1}])
+    assert _rows(table) == [1]
+
+
+def test_a_creator_waits_for_the_metadata_of_another_one(tmp_path, monkeypatch):
+    root = tmp_path / "new"
+    donor = create_table(str(tmp_path / "donor"), SCHEMA)
+    (root / "metadata").mkdir(parents=True)
+    first = root / "metadata" / "v1.metadata.json"
+    first.touch()
+
+    def sleep(_seconds):
+        first.write_bytes(open(_version(donor, 1), "rb").read())
+
+    monkeypatch.setattr(table_module.time, "sleep", sleep)
+    assert create_table(str(root), SCHEMA).created is False
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_version_has_the_time_of_its_commit(table, monkeypatch, links):
+    """The writer stops for two hours between its temporary file and the version."""
+    if not links:
+        monkeypatch.setattr(local_backend.os, "link", _refuse_links)
+    real = table.storage._write_temporary
+
+    def write_and_stop(full_path, *args, **kwargs):
+        temporary = real(full_path, *args, **kwargs)
+        _age(temporary, 7200)
+        return temporary
+
+    monkeypatch.setattr(table.storage, "_write_temporary", write_and_stop)
+    started = time.time()
+    table.append_records([{"id": 2}])
+    assert os.path.getmtime(_version(table, 2)) < started + 1
+    assert os.path.getmtime(_version(table, 3)) >= started - 1
+
+
+def _refuse_links(*_args, **_kwargs):
+    raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
 
 
 def test_an_abandoned_placeholder_is_replaced(table):

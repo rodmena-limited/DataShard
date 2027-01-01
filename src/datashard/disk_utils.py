@@ -11,6 +11,8 @@ from .logging_config import get_logger
 
 logger = get_logger(__name__)
 
+STORAGE_FULL = frozenset({errno.ENOSPC, errno.EDQUOT})
+
 
 class DiskSpace(NamedTuple):
     """Disk space information."""

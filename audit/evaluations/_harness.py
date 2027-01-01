@@ -47,6 +47,8 @@ def local_env():
 def quiet_logs(level="ERROR"):
     import logging
 
+    import datashard  # noqa: F401 - its first import sets the level to INFO
+
     logging.getLogger("datashard").setLevel(getattr(logging, level))
     logging.getLogger("datashard.lock_provider").setLevel(getattr(logging, level))
     logging.getLogger("datashard.garbage_collector").setLevel(getattr(logging, level))

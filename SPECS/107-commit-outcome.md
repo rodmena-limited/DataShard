@@ -19,9 +19,12 @@
 - [REQ-09] If the head holds another snapshot with this commit's sequence number, then the transaction shall retry on a fresh base.
 - [REQ-10] If the head proves neither outcome after an attempt of more than 5 minutes, then the transaction shall raise `AmbiguousCommitError` and keep its files.
   - Why: garbage collection needs at least 5 minutes to delete a version, so a shorter attempt was the first to create it.
-- [REQ-11] If files of the created version were deleted during the attempt, then the transaction shall commit the base again as the next version.
+- [REQ-11] If files of the created version were deleted during the attempt, then the transaction shall commit a next version without its own snapshot.
   - Why: a process that was suspended for a day between its last check and the create committed rows without files.
-- [REQ-14] When the base was committed again, the transaction shall count the attempt as lost.
+- [REQ-14] When that next version is stored, the transaction shall count the attempt as lost.
+- [REQ-15] If an interrupt arrives after that next version was stored, then `commit_outcome` shall be `not_committed`.
+  - Why: the interrupted commit reported `committed` for rows that the next version had taken out.
+- [REQ-16] If another writer has built a snapshot on the version of REQ-11, then the transaction shall raise `AmbiguousCommitError` and keep that snapshot.
 - [REQ-12] While `commit` or `rollback` runs, the transaction shall raise `RuntimeError` for every other call.
   - Why: a signal handler that called `rollback` deleted the files of a commit that then reported success.
 - [REQ-13] If the version is stored and the sync of its directory fails, then the transaction shall raise `AmbiguousCommitError` and keep its files.
@@ -63,3 +66,5 @@
 - [ ] REQ-12: not verified yet
 - [ ] REQ-13: not verified yet
 - [ ] REQ-14: not verified yet
+- [ ] REQ-15: not verified yet
+- [ ] REQ-16: not verified yet

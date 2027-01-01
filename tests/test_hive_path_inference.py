@@ -13,9 +13,9 @@ the physical location of a table leaked into its data:
 
 Reported by crypto-trader 2026-09-08 against 0.10.0, blocking their upgrade.
 
-Every test here first proves, through raw pyarrow, that the fixture really does
-trigger Hive inference - otherwise a passing datashard read would be evidence of
-nothing.
+The tests first prove, through raw pyarrow, that the fixture really does trigger Hive
+inference - otherwise a passing datashard read would be evidence of nothing. pyarrow 25
+stopped reading columns out of the path of a single file, so that proof needs an older one.
 """
 import glob
 import os
@@ -36,6 +36,7 @@ SCHEMA = Schema(schema_id=1, fields=[
 # pair, and they are legitimately different. Path inference would silently
 # replace one with the other.
 PATH_VALUE, ROW_VALUE = "ZEN-USD", "ZEN-USDT"
+PYARROW_INFERS = int(pa.__version__.split(".")[0]) < 25
 
 
 def _table_at(tmp_path, *segments, files=2):
@@ -57,8 +58,11 @@ def test_a_colliding_path_segment_never_replaces_the_column_value(tmp_path, file
     path = _table_at(tmp_path, "t", f"symbol={PATH_VALUE}", "day=2026-09-08", files=files)
 
     # control: the fixture really does trigger inference, so the assertions below mean something
-    with pytest.raises(pa.ArrowTypeError, match="symbol"):
-        pq.read_table(_one_data_file(path))
+    if PYARROW_INFERS:
+        with pytest.raises(pa.ArrowTypeError, match="symbol"):
+            pq.read_table(_one_data_file(path))
+    else:
+        assert pq.read_table(_one_data_file(path)).schema.names == ["symbol", "n"]
 
     t = load_table(path)
     assert [r["symbol"] for r in t.scan()] == [ROW_VALUE] * files
@@ -76,7 +80,7 @@ def test_a_non_colliding_path_segment_does_not_add_a_column(tmp_path):
 
     # control: raw pyarrow really does inject the directory as a column here
     injected = pq.read_table(_one_data_file(path))
-    assert injected.column("venue").to_pylist() == ["binance"], injected.schema
+    assert injected.schema.names == ["symbol", "n"] + ["venue"] * PYARROW_INFERS
 
     t = load_table(path)
     assert t.to_arrow().schema.names == ["symbol", "n"]

@@ -5,8 +5,8 @@
 
 ## EARS SPEC
 
-- [REQ-01] When garbage collection finds files to delete, the collector shall first write the paths to `metadata/gc-intents/<uuid>.json`, at most 1,000 per intent.
-  - Why: a file appended by `append_files` after the marker read was deleted after its commit.
+- [REQ-01] When garbage collection finds data files or manifests to delete, the collector shall first write the paths to `metadata/gc-intents/<uuid>.json`, at most 1,000 per intent.
+  - Why: a file appended by `append_files` after the marker read was deleted after its commit. A writer that was suspended for a day lost its manifests in the same way.
 - [REQ-02] When an intent is written, the collector shall read the markers and the metadata again before it deletes.
 - [REQ-03] If a marker or a manifest names a candidate after the intent is written, then the collector shall keep that file.
 - [REQ-04] When a transaction commits caller-supplied files or files older than 1 hour, the transaction shall list the intents before the commit point.
@@ -21,6 +21,12 @@
 - [REQ-10] When no transaction uses an orphan, the collector shall delete the orphan.
 - [REQ-11] If an intent is older than 1 hour, then the transaction shall ignore that intent.
 - [REQ-12] If the answer to a delete request is unknown, then the collector shall keep the intent.
+- [REQ-13] If a delete request was sent more than once, then the collector shall keep the intent.
+  - Why: the first request can arrive after a job has used the name of the file again.
+- [REQ-14] The transaction shall measure the age of a marker on the wall clock, the monotonic clock and the storage clock, and use the largest result.
+  - Why: both host clocks stand still while a hypervisor pauses the virtual machine.
+- [REQ-15] If the storage has no space for an intent, then the collector shall write an intent for a tenth of the paths.
+- [REQ-16] If the table directory was removed and created again during the run, then the collector shall keep the files of the new table.
 
 ## SYNTHESIS
 
@@ -55,3 +61,7 @@
 - [ ] REQ-10: not verified yet
 - [ ] REQ-11: not verified yet
 - [ ] REQ-12: not verified yet
+- [ ] REQ-13: not verified yet
+- [ ] REQ-14: not verified yet
+- [ ] REQ-15: not verified yet
+- [ ] REQ-16: not verified yet

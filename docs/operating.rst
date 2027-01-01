@@ -122,8 +122,8 @@ Garbage collection while others write
 marker in ``metadata/inflight/`` for each file they have not committed yet, and the collector
 keeps those files. A marker that is older than 24 hours counts as abandoned.
 
-Before it deletes anything, the collector writes the paths to ``metadata/gc-intents/`` and then
-checks the markers and the metadata again. A transaction that commits a file which already
+Before it deletes data files or manifests, the collector writes their paths to
+``metadata/gc-intents/`` and then checks the markers and the metadata again. A transaction that commits a file which already
 existed, for example through ``append_files()``, looks for such an announcement first. If its
 file is named there, the transaction waits up to 30 seconds and then raises
 :class:`~datashard.GarbageCollectionConflict` without committing. Write the file again under a
@@ -133,12 +133,25 @@ A collector that is killed leaves its announcement behind. Writers ignore an ann
 is older than one hour, and the next ``garbage_collect()`` after that hour removes it. Until then
 the announced names cannot be appended. A collector stops deleting 10 minutes after it wrote an
 announcement and leaves the rest to the next run, because a suspended process must not delete
-files that have come into use meanwhile.
+files that have come into use meanwhile. On S3 the announcement also stays for an hour when a
+delete request had to be repeated, because the first request can still arrive.
+
+Three cases are not covered:
+
+* On local storage, a collector that is suspended for more than an hour at the very moment it
+  removes a file will remove it when it wakes up, even if a writer has appended a file with that
+  name meanwhile. Files that datashard writes have random names and are not affected. Use a new
+  name for each file you pass to ``append_files()``.
+* Do not remove a table directory and create a new table in its place while maintenance runs.
+* datashard has not been tested on NFS, where a client can see an old directory listing for some
+  seconds.
 
 .. important::
 
    A collector older than 0.12.0 does not write announcements. Upgrade the processes that run
-   ``garbage_collect()`` first, then the writers.
+   ``garbage_collect()`` first, then the writers. On a filesystem without hard links, such as
+   exFAT, stop all of them and upgrade them together, because 0.11 writers publish a version in
+   another way there.
 
 A daily maintenance job is usually all a busy table needs:
 

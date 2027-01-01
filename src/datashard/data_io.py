@@ -32,7 +32,7 @@ __all__ = ["DataFileReader", "DataFileWriter", "PANDAS_AVAILABLE", "pd", "read_p
 def read_parquet_table(source: Any, **kwargs: Any) -> pa.Table:
     """pq.read_table with FILESYSTEM PARTITION INFERENCE OFF (#93).
 
-    pyarrow's default is partitioning="hive": it parses the directories above a
+    pyarrow's default is partitioning="hive": up to version 24 it parses the directories above a
     parquet file for `key=value` segments and folds them into the result. For a
     datashard table that is never right - the partitioning is described by the
     table's Iceberg metadata, and the directory is a location. Left on, a table

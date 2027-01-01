@@ -178,6 +178,39 @@ def test_an_intent_stays_when_s3_does_not_answer_the_deletes(table, faults, s3_e
     assert rows_of(table) == [1]
 
 
+@pytest.mark.parametrize("fault, intents", [(None, 0), (503, 1), ("lose-answer", 1)])
+def test_an_intent_stays_when_a_delete_had_to_be_repeated(table, faults, s3_env, fault, intents):
+    """The first request can arrive late, when a job has used the name of the file again."""
+    s3_env.client.put_object(Bucket=s3_env.bucket, Key=f"{table.table_path}/data/orphan.parquet", Body=b"x")
+    time.sleep(1.1)
+    faults.rule = times(1 if fault else 0, fault, "POST", "delete")
+    assert table.garbage_collect(grace_period_ms=0, allow_short_grace=True)["data_files"] == 1
+    assert len(faults.injected) == (1 if fault else 0)
+    assert len(keys_of(s3_env, table, "metadata/gc-intents/")) == intents
+    assert rows_of(table) == [1]
+
+
+@pytest.mark.parametrize("hours, lost", [(0, False), (20, False), (25, True)])
+def test_a_commit_after_the_host_was_paused(table, faults, s3_env, hours, lost):
+    """Both clocks of the host stood still, and a collection on another host deleted the file
+    after 24 hours. Only the answers of S3 show how much time has passed."""
+    before = keys_of(s3_env, table, "data/")
+    tx = table.new_transaction().begin()
+    tx.append_data([{"id": 2}])
+    if lost:
+        (new,) = keys_of(s3_env, table, "data/") - before
+        s3_env.client.delete_object(Bucket=s3_env.bucket, Key=f"{table.table_path}/{new}")
+    faults.clock_offset = hours * 3600
+    if lost:
+        with pytest.raises(FileNotFoundError) as caught:
+            tx.commit()
+        assert caught.value.commit_outcome == "not_committed"
+        assert rows_of(table) == [1]
+    else:
+        assert tx.commit()
+        assert rows_of(table) == [1, 2]
+
+
 @pytest.mark.parametrize("answer", [None, 503])
 def test_no_delete_is_sent_after_the_deletion_window(table, faults, s3_env, monkeypatch, answer):
     """The collector is suspended for eleven minutes before it sends the deletes, or between

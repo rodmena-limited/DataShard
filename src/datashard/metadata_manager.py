@@ -117,7 +117,7 @@ class MetadataManager(_VersionHintMixin):
             return run_locked(self.lock_provider, lambda: self._initialize_locked(metadata))
 
     def _initialize_locked(self, metadata: TableMetadata) -> TableMetadata:
-        started = Stopwatch.start()
+        started = Stopwatch.start(self.storage.known_clock_ms)
         if self._current_version_info() is not None:  # raises LegacyLayoutError itself
             raise TableExistsError(
                 f"Table at {self.table_path} is already initialized; refusing to overwrite its metadata"
@@ -198,7 +198,7 @@ class MetadataManager(_VersionHintMixin):
     def _commit_locked(
         self, base_metadata: TableMetadata, new_metadata: TableMetadata, relocate: bool, outcome: CommitOutcome
     ) -> TableMetadata:
-        started = Stopwatch.start()
+        started = Stopwatch.start(self.storage.known_clock_ms)
         current, version, hint_state = self._read_current_for_commit()
         if current is None or version is None:
             raise RuntimeError(f"Cannot commit: table {self.table_path} has no metadata")
@@ -279,7 +279,7 @@ class MetadataManager(_VersionHintMixin):
                 hint_state = (hinted, None)
         except FileNotFoundError:
             hint_state = (None, None)
-        if hinted is None:
+        if hinted is None or self._is_reserved(hinted):
             info = self._current_version_info(probe=False)
             if info is None:
                 return None, None, None

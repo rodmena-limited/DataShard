@@ -11,6 +11,7 @@ claimed, which means marked, checked against the deletion intents, and checked t
 """
 
 import json
+import math
 import uuid
 from typing import Dict, Iterable, List, Tuple
 
@@ -101,15 +102,22 @@ class _InflightMixin:
         """
         if not named:
             return
-        started = Stopwatch.start()
+        storage = self.file_manager.storage
+        started = Stopwatch.start(storage.known_clock_ms)
         markers = [f"{INFLIGHT_PATH}/{name}{MARKER_SUFFIX}" for name, _path in named]
         self._inflight_markers.extend(markers)
-        self.file_manager.storage.write_files([
+        storage.write_files([
             (marker, json.dumps({"file_path": path}).encode("utf-8"))
             for marker, (_name, path) in zip(markers, named, strict=True)
         ])
+        started = started.corrected()
         for _name, path in named:
             self._marked_paths[path] = started
+
+    def _oldest_marker_seconds(self, paths: Iterable[str]) -> float:
+        """Age of the oldest marker of `paths`. Infinite if one of them has no marker."""
+        marks = [self._marked_paths.get(_relative(path)) for path in paths]
+        return max((mark.seconds() if mark is not None else math.inf for mark in marks), default=0.0)
 
     def _delete_markers(self) -> None:
         """Best-effort bulk removal of this transaction's GC-protection markers (#67)."""

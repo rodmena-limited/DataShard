@@ -8,7 +8,7 @@
 - [REQ-01] Garbage collection shall keep every file that was reachable at the start of the run minus the grace period.
   - Why: the grace counted from the time a file was written, so a scan failed when its snapshot expired during the scan.
 - [REQ-02] Garbage collection shall keep the metadata version that was current at that moment.
-- [REQ-03] Garbage collection shall keep every file named by a manifest list that is newer than the version of REQ-02.
+- [REQ-03] If a version was committed within the grace period, then garbage collection shall keep files of every manifest list newer than the version of REQ-02.
   - Why: a commit can wait between its manifest list and its version, so the list can be older than the cutoff.
 - [REQ-04] If a file of an older version is missing, then garbage collection shall continue without it.
 - [REQ-05] If a manifest of the current version cannot be read, then garbage collection shall raise `GarbageCollectionAborted`.
@@ -18,6 +18,8 @@
 - [REQ-09] If another collection deletes the version of REQ-02 before it is read, then garbage collection shall choose the version again, at most 5 times.
   - Why: two overlapping collections deleted the files of a running scan.
 - [REQ-10] Garbage collection shall keep at least 1 previous metadata version.
+- [REQ-11] If no version was committed within the grace period, then garbage collection shall delete the files of a killed transaction whose markers have expired.
+  - Why: REQ-03 without its condition kept these files until the next commit.
 
 ## SYNTHESIS
 
@@ -49,3 +51,4 @@
 - [ ] REQ-08: not verified yet
 - [ ] REQ-09: not verified yet
 - [ ] REQ-10: not verified yet
+- [ ] REQ-11: not verified yet

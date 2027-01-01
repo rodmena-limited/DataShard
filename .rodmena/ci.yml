@@ -26,7 +26,7 @@ jobs:
     needs: [lint]
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     matrix:
-      python: ["3.10", "3.13"]
+      python: ["3.10", "3.13", "3.14"]
     timeout_minutes: 30
     resources: {cpu: 4, memory_mb: 4096}
     steps:
@@ -75,7 +75,7 @@ jobs:
       - name: DuckDB can download its extensions
         run: .venv/bin/python -c "import duckdb; duckdb.connect().execute('INSTALL iceberg; INSTALL httpfs; LOAD iceberg; LOAD httpfs')"
       - name: all probes, one after the other
-        run: PYTHON="$PWD/.venv/bin/python" bash audit/evaluations/run_all.sh
+        run: AUDIT_MAX_P99_SECONDS=60 PYTHON="$PWD/.venv/bin/python" bash audit/evaluations/run_all.sh
 
   contention:
     name: "16 writers on one local table"

@@ -391,8 +391,11 @@ def test_a_partition_directory_never_leaks_into_the_data(tmp_path):
     t.append_records(rows(9), SCHEMA)
     a_file = glob.glob(str(tmp_path / "t" / "data" / "*" / "*.parquet"))[0]
     assert "sym=" in a_file, a_file
-    with pytest.raises(pa.ArrowTypeError):
-        pq.read_table(a_file)                     # control: raw pyarrow still infers and fails
+    if int(pa.__version__.split(".")[0]) < 25:
+        with pytest.raises(pa.ArrowTypeError):
+            pq.read_table(a_file)                 # control: raw pyarrow infers and fails
+    else:
+        assert pq.read_table(a_file).schema.names == ["ts", "sym", "px", "n"]
     assert load_table(t.table_path).to_arrow().schema.names == ["ts", "sym", "px", "n"]
     assert {r["sym"] for r in load_table(t.table_path).scan()} == {"BTC-USD", "ETH-USD", "ZEN-USDT"}
 

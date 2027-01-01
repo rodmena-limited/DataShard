@@ -2,6 +2,7 @@
 Deletion intents: garbage collection and writers that commit existing files at the same time
 (#109). Their interleavings are in test_gc_interleavings.py.
 """
+import errno
 import glob
 import json
 import os
@@ -132,6 +133,83 @@ def test_a_collection_that_cannot_announce_deletes_no_data_file(base, monkeypatc
     with pytest.raises(GarbageCollectionAborted, match="intent"):
         table.garbage_collect()
     assert (root / "data" / "old.parquet").exists()
+
+
+def test_a_full_disk_has_room_for_a_shorter_announcement(base, monkeypatch):
+    """There is room for 1,000 bytes. 151 paths need about 4,000."""
+    root, _data_file = base
+    for i in range(150):
+        path = root / "data" / f"orphan{i}.parquet"
+        path.write_bytes(b"")
+        _age(path, 2)
+    table = load_table(str(root))
+    real, sizes = table.storage.write_control_file, []
+
+    def nearly_full(path, content):
+        if len(content) > 1000:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        sizes.append(len(json.loads(content)["files"]))
+        return real(path, content)
+
+    monkeypatch.setattr(table.storage, "write_control_file", nearly_full)
+    assert table.garbage_collect()["data_files"] == 151
+    assert sum(sizes) == 151 and max(sizes) == 10
+    assert _intents(root) == []
+    assert _rows(root) == [1]
+
+
+def test_manifests_are_announced_before_they_are_deleted(base, monkeypatch):
+    root, _data_file = base
+    orphan = root / "metadata" / "orphan-m0.avro"
+    orphan.write_bytes(b"x")
+    _age(orphan, 2)
+    table = load_table(str(root))
+    real, seen = table.storage.delete_files, []
+
+    def delete_files(paths, guard=None):
+        if "metadata/orphan-m0.avro" in paths:
+            seen.extend(json.loads(open(intent).read())["files"] for intent in _intents(root))
+        return real(paths, guard=guard)
+
+    monkeypatch.setattr(table.storage, "delete_files", delete_files)
+    assert table.garbage_collect()["manifest_files"] == 1
+    assert len(seen) == 1 and "metadata/orphan-m0.avro" in seen[0]
+    assert not orphan.exists() and _intents(root) == []
+
+
+@pytest.mark.parametrize("method", ["get_modified_time", "write_control_file"])
+def test_a_collection_keeps_the_files_of_a_table_that_was_created_again(base, monkeypatch, method):
+    """An operator removes the directory and creates a new table while the collection deletes
+    old versions, or while it announces manifests."""
+    root, _data_file = base
+    for i in range(12):
+        load_table(str(root)).append_records([{"id": 100 + i}])
+    orphan = root / "metadata" / "orphan-m0.avro"
+    orphan.write_bytes(b"x")
+    for path in glob.glob(str(root / "metadata" / "*")):
+        _age(path, 5)
+    table = load_table(str(root))
+
+    real, calls = getattr(table.storage, method), []
+
+    def created_again(path, *args):
+        if not calls:
+            calls.append(path)
+            shutil.rmtree(root)
+            create_table(str(root), SCHEMA).append_records([{"id": 1000}])
+        return real(path, *args)
+
+    monkeypatch.setattr(table.storage, method, created_again)
+    if method == "get_modified_time":
+        assert set(table.garbage_collect().values()) == {0}
+        assert calls == ["metadata/v1.metadata.json"]
+    else:
+        with pytest.raises(GarbageCollectionAborted, match="created again"):
+            table.garbage_collect()
+        assert calls
+    assert _rows(root) == [1000]
+    assert load_table(str(root)).append_records([{"id": 1001}])
+    assert _rows(root) == [1000, 1001]
 
 
 def test_a_collection_that_was_suspended_after_its_last_look_deletes_nothing(base, monkeypatch):
@@ -326,6 +404,21 @@ def test_an_intent_stays_when_the_answer_to_a_delete_is_unknown(base, monkeypatc
     monkeypatch.setattr(table.storage, "delete_file", lambda p: lost() if p.startswith("data/") else real_delete(p))
     monkeypatch.setattr(type(table.storage), "atomic_write_failures", property(lambda self: False))
     assert table.garbage_collect()["data_files"] == 0
+    assert len(_intents(root)) == 1
+
+
+def test_an_intent_stays_when_a_delete_was_sent_twice(base, monkeypatch):
+    """The first request had no answer, and can still be on its way."""
+    root, _data_file = base
+    table = load_table(str(root))
+    real = table.storage.delete_files
+
+    def sent_twice(paths, guard=None):
+        real(paths, guard=guard)
+        return not any(path.startswith("data/") for path in paths)
+
+    monkeypatch.setattr(table.storage, "delete_files", sent_twice)
+    assert table.garbage_collect()["data_files"] == 1
     assert len(_intents(root)) == 1
 
 
