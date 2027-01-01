@@ -2,6 +2,8 @@
 Tables that use the same S3 endpoint and credentials share one client (#125).
 """
 import gc
+import logging
+import signal
 import threading
 
 import pytest
@@ -69,11 +71,7 @@ def test_credentials_of_the_default_chain_are_not_shared(monkeypatch):
     assert first.s3 is first.s3
 
 
-def test_threads_that_open_tables_together_create_one_client(monkeypatch):
-    real, created = S3StorageBackend._new_client, []
-    monkeypatch.setattr(
-        S3StorageBackend, "_new_client", lambda self: (created.append(1), real(self))[1]
-    )
+def test_threads_that_open_tables_together_use_one_client():
     barrier, clients = threading.Barrier(8), []
 
     def open_one():
@@ -86,7 +84,7 @@ def test_threads_that_open_tables_together_create_one_client(monkeypatch):
         thread.start()
     for thread in threads:
         thread.join()
-    assert len(created) == 1
+    assert len(clients) == 8
     assert len({id(client) for client, _ in clients}) == 1
 
 
@@ -100,20 +98,112 @@ def test_a_client_goes_away_with_its_last_table():
     assert key not in s3_client._shared._connections
 
 
-def test_a_guard_concerns_only_the_requests_of_its_thread(s3_env):
+def _delete_nothing(storage):
+    missing = {"Key": storage._get_s3_key("data/none")}
+    storage.s3.delete_objects(Bucket=storage.bucket, Delete={"Objects": [missing]})
+
+
+def test_a_guard_concerns_only_the_deletes_of_its_thread(s3_env):
     table, other = (create_table(s3_env.table_name(), SCHEMA) for _ in range(2))
-    asked, done = [], threading.Event()
-
-    def append():
-        other.append_records([{"id": 1}])
-        done.set()
-
+    asked = []
     with table.storage._guarded(lambda: asked.append(threading.current_thread().name)):
-        thread = threading.Thread(target=append, name="other")
+        thread = threading.Thread(target=_delete_nothing, args=(other.storage,), name="other")
         thread.start()
-        assert done.wait(60)
-        table.storage.exists("metadata/version-hint.text")
-    thread.join()
-    assert asked == [threading.current_thread().name]
-    table.storage.exists("metadata/version-hint.text")
+        thread.join(60)
+        assert asked == []
+        other.append_records([{"id": 1}])
+        assert other.storage.delete_files(["data/none"])
+        assert asked == []
+        _delete_nothing(table.storage)
+        assert asked == [threading.current_thread().name]
+    _delete_nothing(table.storage)
     assert len(asked) == 1
+    assert [r["id"] for r in other.scan()] == [1]
+
+
+def _finishes(action, seconds=10):
+    done = threading.Event()
+    threading.Thread(target=lambda: (action(), done.set()), daemon=True).start()
+    return done.wait(seconds)
+
+
+@pytest.fixture
+def own_registry(monkeypatch):
+    """A test that hangs must not leave the lock of the real registry taken."""
+    monkeypatch.setattr(s3_client, "_shared", s3_client._SharedConnections())
+
+
+def test_a_log_handler_can_open_a_table_while_a_client_is_created(own_registry):
+    """botocore logs at DEBUG while it creates a client."""
+
+    class ToDatashard(logging.Handler):
+        store = None
+        busy = False
+
+        def emit(self, _record):
+            if self.busy or self.store is not None:
+                return
+            self.busy = True
+            self.store = _backend(access_key="logs")
+            assert self.store.s3 is not None
+            self.busy = False
+
+    handler, root = ToDatashard(), logging.getLogger()
+    level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    try:
+        assert _finishes(lambda: _backend(access_key="data").s3), "the thread waits for its own lock"
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
+    assert handler.store is not None
+
+
+def test_a_signal_handler_can_open_a_table_while_a_client_is_created(own_registry, monkeypatch):
+    real, opened = S3StorageBackend._new_client, []
+
+    def interrupted(self):
+        if self.access_key == "data":
+            signal.raise_signal(signal.SIGUSR1)
+        return real(self)
+
+    class Hangs(Exception):
+        pass
+
+    def give_up(*_args):
+        raise Hangs
+
+    monkeypatch.setattr(S3StorageBackend, "_new_client", interrupted)
+    before = signal.signal(signal.SIGUSR1, lambda *_args: opened.append(_backend(access_key="flush").s3))
+    alarm = signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(10)
+    try:
+        assert _backend(access_key="data").s3 is not None
+    except Hangs:
+        pytest.fail("the signal handler waits for a lock that its own thread holds")
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGUSR1, before)
+        signal.signal(signal.SIGALRM, alarm)
+    assert len(opened) == 1
+
+
+def test_a_client_that_takes_long_does_not_stop_other_tables(own_registry, monkeypatch):
+    real, started, go_on = S3StorageBackend._new_client, threading.Event(), threading.Event()
+
+    def slow(self):
+        if self.access_key == "slow":
+            started.set()
+            go_on.wait(30)
+        return real(self)
+
+    monkeypatch.setattr(S3StorageBackend, "_new_client", slow)
+    thread = threading.Thread(target=lambda: _backend(access_key="slow").s3, daemon=True)
+    thread.start()
+    try:
+        assert started.wait(10)
+        assert _finishes(lambda: _backend(access_key="other").s3)
+    finally:
+        go_on.set()
+        thread.join(30)

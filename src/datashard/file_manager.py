@@ -7,6 +7,7 @@ Reads are integrity-checked against the length / sha256 recorded at commit (#58)
 """
 
 import uuid
+from array import array
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from .data_operations import DataFileManager
@@ -74,6 +75,8 @@ class FileManager:
         self.manifests_path = "metadata"
         self.legacy_manifests_path = "metadata/manifests"
         self.data_file_manager = DataFileManager(self, storage)
+        # Manifest path -> hashes of the files it names, for append_files() (#118).
+        self.path_hashes: Dict[str, "array[int]"] = {}
 
     # ------------------------------------------------------------ paths
 

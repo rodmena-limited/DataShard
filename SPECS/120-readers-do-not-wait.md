@@ -10,6 +10,8 @@
 - [REQ-02] While a thread commits on a `Table`, a second commit on the same `Table` shall wait for the first.
 - [REQ-03] When two threads refresh one `Table`, `current_version` shall never move to a lower version.
 - [REQ-04] When a process forks, datashard shall replace the commit lock in the child.
+- [REQ-05] When a reader finds the version hint one version behind, datashard shall log that at `INFO`.
+  - Why: a reader that does not wait can read between the two writes of a normal commit.
 
 ## SYNTHESIS
 
@@ -21,3 +23,4 @@ Solution domain: lock granularity; concept: one lock for committers and a short 
 - [ ] REQ-02: not verified yet
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
+- [ ] REQ-05: not verified yet

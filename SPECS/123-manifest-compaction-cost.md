@@ -10,6 +10,9 @@
 - [REQ-02] When the transaction decides on automatic compaction, it shall count only manifests below 8 MiB.
 - [REQ-03] When `compact_manifests()` is called, the transaction shall rewrite all manifests.
 - [REQ-04] When compaction leaves a manifest untouched, the snapshot shall keep naming that manifest.
+- [REQ-05] When automatic compaction runs, the transaction shall merge only neighbouring manifests, so that a scan keeps the order of the rows.
+  - Why: an unpartitioned scan returns rows in the order of the appends.
+- [REQ-06] When merging would shorten the manifest list by the threshold minus one, the transaction shall start automatic compaction.
 
 ## SYNTHESIS
 
@@ -21,3 +24,5 @@ Solution domain: log-structured merge; concept: size-tiered merging as in Iceber
 - [ ] REQ-02: not verified yet
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
+- [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet

@@ -2,15 +2,24 @@
 Checks of the data files that a caller hands to append_files() (#118; split out of
 transaction_append.py for the 500-line file cap).
 
-Such a file was not written by this transaction. What the parquet footer states is taken
-from the footer, and the rest is refused when it would make a later scan wrong.
+Such a file was not written by this transaction. Its schema, row count and size are compared
+with the parquet footer. Partition values must be there, but neither they nor the column
+bounds are compared with the rows.
 """
 
+from array import array
 from collections import Counter
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Set
+from typing import TYPE_CHECKING, Iterable, List, Optional, Set
 
-from .data_structures import DataFile, FileFormat, ManifestFile, Schema, TableMetadata
+from .data_structures import (
+    DataFile,
+    FileFormat,
+    ManifestFile,
+    PartitionSpec,
+    Schema,
+    TableMetadata,
+)
 from .file_manager import FileManager
 from .logging_config import get_logger
 
@@ -32,14 +41,12 @@ class _CallerFilesMixin:
     file_manager: FileManager
     # Canonical paths of the caller's files in this transaction.
     _caller_paths: Set[str]
-    # Manifests that were read and name none of them. Manifests never change.
-    _manifests_without_caller_paths: Set[str]
 
     if TYPE_CHECKING:  # provided by the other parts of Transaction
 
         def _claim_files(self, file_paths: Iterable[str]) -> None: ...
 
-        def _partition_fields(self, schema: Schema) -> Any: ...
+        def _default_spec(self) -> Optional[PartitionSpec]: ...
 
         def _raise_if_base_was_removed(self, base_metadata: TableMetadata, error: Exception) -> None: ...
 
@@ -59,14 +66,14 @@ class _CallerFilesMixin:
         if twice:
             raise ValueError(f"append_files: {twice[:5]} would be in the table twice ({len(twice)} file(s))")
         if schema is not None:
-            fields = [field.name for field, _type in self._partition_fields(schema)]
+            spec = self._default_spec()
+            fields = [field.name for field in spec.fields] if spec else []
             for data_file in files:
                 self._require_partition_values(data_file, fields)
         self._claim_files(paths)
         if schema is not None:
             files = [self._with_facts_from_footer(data_file, schema) for data_file in files]
         self._caller_paths.update(paths)
-        self._manifests_without_caller_paths.clear()
         return files
 
     def _with_canonical_path(self, data_file: DataFile) -> DataFile:
@@ -133,12 +140,19 @@ class _CallerFilesMixin:
         return replace(data_file, record_count=rows, file_size_in_bytes=size)
 
     def _refuse_files_of_the_table(self, manifests: List[ManifestFile], base_metadata: TableMetadata) -> None:
-        """Raise ValueError if `manifests`, which stay in the table, name a file of the caller."""
+        """Raise ValueError if `manifests`, which stay in the table, name a file of the caller.
+
+        Manifests never change, so each is read once per open table. What is kept of it is a
+        64-bit hash for each file. A manifest with the hash of a caller's file is read again.
+        """
         if not self._caller_paths:
             return
         resolve = self.file_manager.storage.path_resolver()
+        wanted = {hash(path) for path in self._caller_paths}
+        known = self.file_manager.path_hashes
         for manifest in manifests:
-            if manifest.manifest_path in self._manifests_without_caller_paths:
+            hashes = known.get(manifest.manifest_path)
+            if hashes is not None and wanted.isdisjoint(hashes):
                 continue
             try:
                 entries = self.file_manager.read_manifest_file(
@@ -149,10 +163,12 @@ class _CallerFilesMixin:
             except Exception as e:
                 self._raise_if_base_was_removed(base_metadata, e)
                 raise
-            found = sorted({resolve(entry.file_path) for entry in entries} & self._caller_paths)
+            paths = {resolve(entry.file_path) for entry in entries}
+            known[manifest.manifest_path] = array("q", map(hash, paths))
+            found = sorted(paths & self._caller_paths)
             if found:
                 raise ValueError(
                     f"append_files: {found[:5]} are in the table already ({len(found)} file(s)). Nothing was "
                     f"committed. To replace the entry of a file, delete it and append it in one transaction."
                 )
-            self._manifests_without_caller_paths.add(manifest.manifest_path)
+        self.file_manager.path_hashes = {m.manifest_path: known[m.manifest_path] for m in manifests}

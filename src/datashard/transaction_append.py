@@ -6,7 +6,7 @@ Append half of Transaction: schema resolution and the append_* / queue methods
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, cast
 
-from .data_structures import DataFile, FileFormat, Schema, TableMetadata
+from .data_structures import DataFile, FileFormat, PartitionSpec, Schema, TableMetadata
 from .file_manager import FileManager
 from .logging_config import get_logger
 from .metadata_manager import MetadataManager
@@ -290,16 +290,17 @@ class _AppendMixin:
         directory = partition_path("data", partition_values or {})
         return f"{directory}/auto_{uuid.uuid4().hex[:16]}.parquet"
 
+    def _default_spec(self) -> Optional[PartitionSpec]:
+        metadata = self._base_metadata_cache or self.metadata_manager.refresh(probe=False)
+        if metadata is None:
+            return None
+        return next((p for p in metadata.partition_specs if p.spec_id == metadata.default_spec_id), None)
+
     def _partition_fields(self, schema: Schema) -> Any:
         """[(partition field, source type)] for the table's spec, or [] if unpartitioned."""
         from .partitioning import spec_field_types
 
-        metadata = self._base_metadata_cache or self.metadata_manager.refresh(probe=False)
-        if metadata is None:
-            return []
-        spec = next(
-            (p for p in metadata.partition_specs if p.spec_id == metadata.default_spec_id), None
-        )
+        spec = self._default_spec()
         if spec is None or not spec.fields:
             return []
         from .partition_validation import validate_spec

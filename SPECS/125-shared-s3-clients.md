@@ -11,7 +11,12 @@
   - Why: the chain can answer differently later, for example after a role change.
 - [REQ-03] When the process id changes, datashard shall not use the client of the parent.
 - [REQ-04] When the credentials in the environment change, a table that is opened afterwards shall use the new credentials.
-- [REQ-05] While two threads open tables, datashard shall create at most one client per endpoint, region and credentials.
+- [REQ-05] When several threads open tables at the same time, datashard shall use one client per endpoint, region and credentials.
+  - Why: two threads can each create a client; the second one is dropped.
+- [REQ-06] While datashard creates a client, datashard shall hold no lock that another table needs.
+  - Why: botocore logs while it creates a client, and a log handler or a signal handler that opened a table waited for ever.
+- [REQ-07] While garbage collection deletes files, its time limit shall apply only to the bulk deletes of that collection.
+  - Why: tables share a client, and a log handler can write to another table during the deletion.
 
 ## SYNTHESIS
 
@@ -24,3 +29,5 @@ Solution domain: resource pooling; concept: a process-wide registry keyed by pid
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
 - [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet

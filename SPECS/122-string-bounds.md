@@ -12,6 +12,7 @@
 - [REQ-04] If no character of a cut upper bound can be raised, then datashard shall store no upper bound.
 - [REQ-05] Datashard shall store `uuid` and `fixed` bounds uncut.
 - [REQ-06] When a filter runs on a string column, a scan shall return the same rows with and without pruning.
+- [REQ-07] When DuckDB or pyiceberg filters a `string` column, the stored bounds shall not exclude a file with a matching row.
 
 ## SYNTHESIS
 
@@ -25,3 +26,4 @@ Solution domain: column statistics; concept: Iceberg truncated metrics with an i
 - [ ] REQ-04: not verified yet
 - [ ] REQ-05: not verified yet
 - [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet

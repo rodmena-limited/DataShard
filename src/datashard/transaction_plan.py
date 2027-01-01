@@ -6,7 +6,7 @@ for the 500-line file cap).
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-from .data_structures import DataFile
+from .data_structures import DataFile, ManifestFile
 
 
 @dataclass
@@ -45,3 +45,14 @@ def plan_operations(operations: Iterable[Dict[str, Any]]) -> Plan:
         else:
             raise RuntimeError(f"Unknown queued operation type {kind!r}")
     return plan
+
+
+def groups_to_merge(manifests: List[ManifestFile], small: int) -> List[List[ManifestFile]]:
+    """`manifests` in their order, with neighbours below `small` bytes in one group."""
+    groups: List[List[ManifestFile]] = []
+    for manifest in manifests:
+        if groups and max(manifest.manifest_length, groups[-1][-1].manifest_length) < small:
+            groups[-1].append(manifest)
+        else:
+            groups.append([manifest])
+    return groups

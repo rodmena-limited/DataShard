@@ -12,6 +12,9 @@
   - Why: a later `os.chdir` pointed the open table at another directory.
 - [REQ-04] When a path holds no table, `load_table` shall raise `ValueError` as before.
 - [REQ-05] When `create_table` runs on a missing path, datashard shall create the table.
+- [REQ-06] When a path passes through a symbolic link and then `..`, datashard shall open the directory that the operating system opens.
+  - Why: `os.path.abspath` removes `link/..` as text, and `create_table` made an empty table in another directory.
+- [REQ-07] If the working directory no longer exists, then datashard shall still open a table under an absolute path.
 
 ## SYNTHESIS
 
@@ -24,3 +27,5 @@ Solution domain: fail-fast storage access; concept: an opened table exists, so i
 - [ ] REQ-03: not verified yet
 - [ ] REQ-04: not verified yet
 - [ ] REQ-05: not verified yet
+- [ ] REQ-06: not verified yet
+- [ ] REQ-07: not verified yet

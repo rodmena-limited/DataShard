@@ -17,6 +17,7 @@ from .snapshot_manager import (
     commit_order,
     repoint_parents_to_surviving_ancestors,
 )
+from .transaction_plan import groups_to_merge
 
 logger = get_logger(__name__)
 
@@ -141,24 +142,25 @@ class _CommitOpsMixin:
             final_manifests = list(existing_manifests)
         self._refuse_files_of_the_table(final_manifests, base_metadata)
 
-        # 2b. Manifest compaction (#68). When the number of small manifests reaches the
-        # threshold, they are rewritten into one (#123). An explicit compact_manifests()
-        # does that with all manifests. Entries keep their original snapshot and sequence
+        # 2b. Manifest compaction (#68). Small manifests that are neighbours are rewritten
+        # into one, which keeps the order of the rows, once the list gets as much shorter as
+        # the threshold asks for (#123). An explicit compact_manifests() rewrites all
+        # manifests into one. Entries keep their original snapshot and sequence
         # numbers (status EXISTING), so history is not falsified. The superseded
         # manifests become unreachable and GC reclaims them. With the table lock held,
         # all other writers wait, so the threshold is higher.
         threshold = self._compaction_threshold(base_metadata)
         if self._outcome.lock_held:
             threshold *= LOCKED_COMPACTION_FACTOR
-        merged = [m for m in final_manifests if compact or m.manifest_length < SMALL_MANIFEST_BYTES]
-        if compact or (threshold and len(merged) >= threshold):
-            if len(merged) >= 2:
-                final_manifests = [
-                    *(m for m in final_manifests if not compact and m.manifest_length >= SMALL_MANIFEST_BYTES),
-                    self._compact_manifests(merged, snapshot_id, sequence_number, base_metadata),
-                ]
-            elif compact and not append_files and not deleted_paths:
-                return False  # nothing to compact, nothing else to commit
+        if compact and len(final_manifests) < 2 and not append_files and not deleted_paths:
+            return False  # nothing to compact, nothing else to commit
+        groups = [final_manifests] if compact else groups_to_merge(final_manifests, SMALL_MANIFEST_BYTES)
+        if compact or (threshold and len(final_manifests) - len(groups) >= threshold - 1):
+            final_manifests = [
+                group[0] if len(group) == 1
+                else self._compact_manifests(group, snapshot_id, sequence_number, base_metadata)
+                for group in groups if group
+            ]
 
         # 3. Process appends (create new manifest). Existence was checked when the
         # files were queued; a second HEAD per file here bought nothing (#67). The

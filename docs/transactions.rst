@@ -167,6 +167,14 @@ differ. ``append_files()`` raises ``ValueError`` if the table or the transaction
 file. For a partitioned table, ``partition_values`` needs an entry for each partition field. Use
 ``None`` where the value is null. Give each new file a new name.
 
+datashard does not compare the partition values and the column bounds (``lower_bounds`` and
+``upper_bounds``) with the rows. Scans and other engines skip files because of them, and a wrong one
+hides rows. Leave the bounds out if they were not computed from this file.
+
+To find a file that the table already holds, the first commit with ``append_files()`` on an open
+``Table`` reads all manifests of the table. Later commits read only the new ones, so keep the
+``Table`` object when you append files often.
+
 Explicit Commit and Rollback
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

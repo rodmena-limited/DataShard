@@ -106,3 +106,23 @@ def test_the_known_version_does_not_move_back(table, monkeypatch):
     manager.refresh()
     assert fired == ["metadata/v2.metadata.json"]
     assert manager.current_version == 3
+
+
+def test_a_reader_does_not_warn_between_the_two_writes_of_a_commit(table, monkeypatch, caplog):
+    manager = table.metadata_manager
+    real, seen = manager._advance_hint, []
+
+    def advance(*args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            reader = threading.Thread(target=lambda: seen.append(len(table.scan())))
+            reader.start()
+            reader.join(10)
+        return real(*args, **kwargs)
+
+    before = len(table.scan())
+    monkeypatch.setattr(manager, "_advance_hint", advance)
+    with caplog.at_level("INFO"):
+        table.append_records([{"id": 77}])
+    assert seen == [before + 1]
+    lagged = [record.levelname for record in caplog.records if "lagged" in record.getMessage()]
+    assert lagged and set(lagged) == {"INFO"}

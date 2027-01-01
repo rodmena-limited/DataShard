@@ -4,6 +4,7 @@ Data files that a caller hands to append_files() (#118).
 import os
 import shutil
 from dataclasses import replace
+from decimal import Decimal
 
 import pytest
 
@@ -14,6 +15,8 @@ from datashard import (
     create_table,
     load_table,
 )
+from datashard.data_structures import TableMetadata
+from datashard.table import Table
 
 SCHEMA = Schema(schema_id=1, fields=[
     {"id": 1, "name": "id", "type": "long", "required": True},
@@ -146,3 +149,60 @@ def test_a_null_partition_value_is_accepted(partitioned, tmp_path):
 def test_rows_written_by_datashard_read_no_manifests(table, monkeypatch):
     monkeypatch.setattr(table.file_manager, "read_manifest_file", lambda *a, **k: pytest.fail("not needed"))
     table.append_records([{"id": 2, "day": "a"}])
+
+
+def test_a_manifest_is_read_once_for_all_checks(table, tmp_path, monkeypatch):
+    for i in range(2, 6):
+        table.append_records([{"id": i, "day": "a"}])
+    given = [_foreign_file(table, tmp_path, [i], name=f"{i}.parquet") for i in range(6, 9)]
+    read, real = [], table.file_manager.read_manifest_file
+    monkeypatch.setattr(
+        table.file_manager, "read_manifest_file", lambda path, **kw: (read.append(path), real(path, **kw))[1]
+    )
+    for entry in given:
+        _append(table, entry)
+    assert len(read) == len(set(read)) == 7
+    with pytest.raises(ValueError, match="in the table already"):
+        _append(table, given[0])
+    assert _rows(table) == list(range(1, 9))
+
+
+def test_only_manifests_of_the_newest_snapshot_are_remembered(table, tmp_path):
+    for i in range(2, 6):
+        _append(table, _foreign_file(table, tmp_path, [i], name=f"{i}.parquet"))
+    assert len(table.file_manager.path_hashes) == 4
+    table.compact_manifests()
+    _append(table, _foreign_file(table, tmp_path, [6], name="6.parquet"))
+    (hashes,) = table.file_manager.path_hashes.values()
+    assert len(hashes) == 5
+
+
+def test_an_equal_hash_is_not_taken_for_an_equal_path(table, tmp_path, monkeypatch):
+    monkeypatch.setattr("datashard.caller_files.hash", lambda _path: 7, raising=False)
+    for i in range(2, 5):
+        _append(table, _foreign_file(table, tmp_path, [i], name=f"{i}.parquet"))
+    assert [list(hashes) for hashes in table.file_manager.path_hashes.values()] == [[7]] * 3
+    assert _rows(table) == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("column_type, value", [("decimal(9, 2)", Decimal("1.50")), ("double", 1.5)])
+def test_files_of_a_spec_that_datashard_does_not_create_are_accepted(tmp_path, column_type, value):
+    """Another writer made the table. datashard writes no rows of its own under such a spec."""
+    schema = Schema(schema_id=1, fields=[
+        SCHEMA.fields[0], {"id": 2, "name": "p", "type": column_type, "required": False},
+    ])
+    spec = PartitionSpec(spec_id=0, fields=[PartitionField(source_id=2, field_id=1000, name="p", transform="identity")])
+    source = create_table(str(tmp_path / "source"), schema)
+    source.append_records([{"id": 1, "p": value}])
+    entry = source._get_all_data_files()[0]
+    table = Table(str(tmp_path / "t"), create_if_not_exists=False)
+    table.metadata_manager.initialize_table(TableMetadata(
+        location="", schemas=[schema], current_schema_id=1, last_column_id=2,
+        partition_specs=[spec],
+    ))
+    os.makedirs(table.table_path + "/data", exist_ok=True)
+    shutil.copy(source.table_path + "/" + entry.file_path.lstrip("/"), table.table_path + "/data/g.parquet")
+    with pytest.raises(ValueError, match=r"no partition value for \['p'\]"):
+        _append(table, replace(entry, file_path="data/g.parquet"))
+    _append(table, replace(entry, file_path="data/g.parquet", partition_values={"p": value}))
+    assert load_table(table.table_path).scan() == [{"id": 1, "p": value}]

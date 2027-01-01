@@ -70,3 +70,25 @@ def test_files_in_a_large_manifest_can_be_deleted(table):
     with table.new_transaction() as tx:
         tx.delete_files([first.file_path])
     assert len(_rows(table)) == 13
+
+
+def test_automatic_compaction_keeps_the_order_of_the_rows(tmp_path, monkeypatch):
+    """Two small manifests on each side of a large one."""
+    table = create_table(str(tmp_path / "t"), SCHEMA)
+    table.set_properties({"datashard.manifest.compaction-threshold": "0"})
+    for i in (1, 2):
+        table.append_records([{"id": i}])
+    with table.new_transaction() as tx:
+        for i in range(3, 9):
+            tx.append_data([{"id": i}])
+    for i in (9, 10):
+        table.append_records([{"id": i}])
+    sizes = [m.manifest_length for m in _manifests(table)]
+    assert sizes[2] == max(sizes) > sizes[3]
+    monkeypatch.setattr(transaction_commit, "SMALL_MANIFEST_BYTES", sizes[2])
+    table.set_properties({"datashard.manifest.compaction-threshold": "4"})
+    table.append_records([{"id": 11}])
+    assert [m.existing_data_files_count for m in _manifests(table)] == [0] * 6
+    table.append_records([{"id": 12}])
+    assert [m.existing_data_files_count for m in _manifests(table)] == [2, 0, 3, 0]
+    assert [r["id"] for r in load_table(table.table_path).scan()] == list(range(1, 13))

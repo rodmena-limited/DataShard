@@ -14,7 +14,9 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
 - **`append_files()` refuses files that would be counted wrongly (#118).** It raises `ValueError` for a
   file that the table or the transaction already holds, and for a file of a partitioned table that
   lacks a partition value. Pass `None` under the name of the field if the value is null. Row count
-  and size now come from the file. If your count differs, a warning says so.
+  and size now come from the file. If your count differs, a warning says so. To find a file that the
+  table already holds, the first `append_files()` commit of an open table reads all its manifests.
+  Later commits read only the new ones.
 - **Storage that has disappeared is an error (#124).** An open table whose directory was removed or
   unmounted used to return no rows. Reads and writes now raise `FileNotFoundError`, and so does
   `Table.refresh()`.
@@ -33,7 +35,8 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
   Manifests now hold at most 16 characters of each bound, which is the default of Iceberg.
 - **Every 64th append rewrote the manifest entries of all files (#123).** That took 7.8 seconds at
   100,000 files. Automatic compaction now leaves manifests of 8 MiB and more as they are.
-  `compact_manifests()` still rewrites all of them.
+  It merges only neighbours, which keeps the order of the rows. `compact_manifests()` still rewrites
+  all of them.
 - **Each table had its own S3 client (#125).** 40 open tables took 438 MB. Tables with the same
   endpoint, region and explicit credentials now share one client.
 - **`scan_batches()` read partitions that the filter excludes (#126).** The rows were right.

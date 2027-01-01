@@ -72,3 +72,27 @@ def test_a_change_of_the_working_directory_does_not_move_an_open_table(tmp_path,
     assert table.table_path == str(tmp_path / "first" / "t")
     assert [r["id"] for r in load_table("t").scan()] == [99]
     assert sorted(os.listdir(tmp_path / "first" / "t" / "data")) != []
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_path_through_a_symbolic_link_and_a_parent_is_the_one_of_the_kernel(tmp_path, monkeypatch, relative):
+    """current -> releases/7, so current/../shared is releases/shared and not shared."""
+    (tmp_path / "releases" / "7").mkdir(parents=True)
+    (tmp_path / "releases" / "shared").mkdir()
+    os.symlink("releases/7", tmp_path / "current")
+    monkeypatch.chdir(tmp_path)
+    create_table(str(tmp_path / "releases" / "shared" / "orders"), SCHEMA).append_records([{"id": 1}])
+    path = "current/../shared/orders"
+    table = create_table(path if relative else f"{tmp_path}/{path}", SCHEMA)
+    assert table.created is False
+    assert [r["id"] for r in table.scan()] == [1]
+    assert not (tmp_path / "shared").exists()
+
+
+def test_an_absolute_path_works_when_the_working_directory_is_gone(tmp_path, monkeypatch):
+    (tmp_path / "gone").mkdir()
+    monkeypatch.chdir(tmp_path / "gone")
+    (tmp_path / "gone").rmdir()
+    table = create_table(str(tmp_path / "t"), SCHEMA)
+    table.append_records([{"id": 1}])
+    assert [r["id"] for r in load_table(str(tmp_path / "t")).scan()] == [1]

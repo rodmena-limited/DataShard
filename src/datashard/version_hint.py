@@ -12,6 +12,7 @@ Legacy tables (root metadata.version-hint.text, v{N}-{hex} names or snake_case
 documents) are detected and refused with the migration instruction (#89).
 """
 
+import logging
 import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
@@ -167,10 +168,12 @@ class _VersionHintMixin:
     def heal_hint(self, from_version: int) -> int:
         """Probe forward from `from_version` and move the hint to the highest version
         that exists. Called when a commit finds its target version already taken -
-        the signature of a hint that lags behind a durable commit."""
+        the signature of a hint that lags behind a durable commit. A difference of one
+        version is normal between the two writes of a commit."""
         latest = self._probe_ahead(from_version)
         if latest != from_version:
-            logger.warning(
+            logger.log(
+                logging.INFO if latest == from_version + 1 else logging.WARNING,
                 f"Version hint for {self.table_path} lagged at {from_version}; "
                 f"latest committed version is {latest} (healing)"
             )

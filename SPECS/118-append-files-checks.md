@@ -17,6 +17,10 @@
   - Why: a null partition is valid in Iceberg.
 - [REQ-07] When one transaction deletes a path and appends the same path, the transaction shall commit the file once.
   - Why: a caller can replace the statistics of a file that way.
+- [REQ-08] When commits of `append_files` look for paths that the table already names, the transactions of one open `Table` shall read each manifest once.
+  - Why: the review found that each commit read all manifests again; a manifest never changes.
+- [REQ-09] When a file has a value for each partition field, the transaction shall accept the file under a spec that datashard does not create.
+  - Why: 0.11.3 accepted files for a table of another writer that is partitioned by a decimal or a double.
 
 ## SYNTHESIS
 
@@ -31,3 +35,5 @@ Solution domain: validation at the trust boundary; concept: facts that the parqu
 - [ ] REQ-05: not verified yet
 - [ ] REQ-06: not verified yet
 - [ ] REQ-07: not verified yet
+- [ ] REQ-08: not verified yet
+- [ ] REQ-09: not verified yet
