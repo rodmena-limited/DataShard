@@ -46,7 +46,7 @@
   - Why: garbage collection cannot have deleted the version in that time, see REQ-10.
 - [REQ-26] If only files that no snapshot names are missing, then the transaction shall report success.
   - Why: a commit can write a manifest and replace it. Its collection made the writer take a good commit back, to a snapshot whose files were gone. Nobody could read the table.
-- [REQ-27] If the next version of REQ-11 needs a snapshot that the newest version does not have, then the transaction shall first claim the files of that snapshot.
+- [REQ-27] If the next version of REQ-11 needs a snapshot that the newest version lacks, then the transaction shall first claim its files.
 - [REQ-28] If these files cannot be claimed, then the transaction shall raise `AmbiguousCommitError` and keep the created version.
 - [REQ-29] The next version of REQ-11 shall not contain other snapshots that the transaction had expired.
   - Why: garbage collection can have deleted their files.
