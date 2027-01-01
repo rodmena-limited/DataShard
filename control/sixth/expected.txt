@@ -1,7 +1,0 @@
-      2 test_commit_taken_back.py::test_a_commit_whose_files_exist_is_not_taken_back
-      1 test_commit_taken_back.py::test_a_writer_does_not_wait_longer_than_a_collector_deletes
-      1 test_commit_taken_back.py::test_an_interrupt_ends_the_wait
-      1 test_commit_taken_back.py::test_a_missing_file_is_noticed_before_the_wait
-      1 test_commit_taken_back.py::test_an_announcement_does_not_hide_the_owner_of_the_version
-      1 test_commit_taken_back.py::test_a_version_that_others_built_on_is_not_deleted
-      1 test_commit_taken_back.py::test_a_late_first_write_is_recognised

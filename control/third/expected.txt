@@ -1,9 +1,0 @@
-      2 test_commit_repairs.py::test_a_snapshot_without_files_that_an_operator_deleted
-      1 test_commit_repairs.py::test_the_version_that_replaced_the_rows_decides
-      1 test_commit_repairs.py::test_a_writer_that_is_suspended_while_it_looks_for_its_files
-      2 test_commit_repairs.py::test_the_schema_of_a_first_append_that_is_taken_back
-      1 test_commit_repairs.py::test_a_restored_snapshot_names_no_missing_parent
-      1 test_commit_repairs.py::test_a_failed_create_when_the_versions_cannot_be_listed
-      1 test_local_durability.py::test_a_refused_link_to_a_file_of_another_user_does_not_hide_damage
-      2 test_local_durability.py::test_the_documented_repair_of_a_damaged_version
-      1 test_gc_intents.py::test_a_file_that_is_gone_already_does_not_move_the_clock

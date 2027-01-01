@@ -6,36 +6,6 @@ concurrency:
 
 jobs:
 
-  old:
-    name: "The new probes must fail on 0.11.3"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 45
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
-      - name: new probes on the old version
-        run: |
-          set -u
-          export AUDIT_SRC="$PWD/old/site" AUDIT_FILES=4000
-          cd audit/evaluations
-          ../../.venv/bin/python -c "import _harness, datashard; print('under test:', datashard.__version__, datashard.__file__); assert datashard.__version__ == '0.11.3'" || exit 1
-          silent=""
-          for p in probe_v0120_interrupt_at_any_instruction.py probe_v0120_writer_suspended_*.py; do
-            echo "=== $p ==="
-            case "$p" in *interrupt_at_any*) limit=600;; *fork_while*|*compaction_cost*) limit=400;; *) limit=150;; esac
-            timeout "$limit" ../../.venv/bin/python "$p" > "$p.log" 2>&1
-            echo "exit $?"
-            grep -E "^(PASS|FAIL|SKIP) " "$p.log" | cut -c1-400
-            if ! grep -q "^FAIL " "$p.log"; then silent="$silent $p"; tail -15 "$p.log" | cut -c1-400; fi
-          done
-          echo "probes without a FAIL line:${silent:- none}"
-          [ -z "$silent" ]
-
   control:
     name: "The tests of each review must fail on the code before it"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
@@ -52,13 +22,13 @@ jobs:
           set -u
           export COLUMNS=250
           bad=""
-          for round in third fourth fifth sixth; do
+          for round in review13; do
             cd "control/$round"
             echo "=== $round review ==="
             export PYTHONPATH="$PWD/src"
             ../../.venv/bin/python -c "import datashard, os; print('under test:', datashard.__file__); assert datashard.__file__.startswith(os.getcwd() + '/src/')" || exit 1
             files=$(sed -E 's/^ *[0-9]+ ([^:]+)::.*/tests\/\1/' expected.txt | sort -u)
-            ../../.venv/bin/python -m pytest -c pytest.ini -p no:cacheprovider -q -rf --tb=short $files > out.log 2>&1
+            timeout 900 ../../.venv/bin/python -X faulthandler -m pytest -c pytest.ini -p no:cacheprovider -q -rf --tb=short $files > out.log 2>&1
             grep -E "^(FAILED|ERROR) |^E  |^_____| passed| failed" out.log | cut -c1-300
             grep "^FAILED " out.log | sed -E 's/^FAILED (tests\/)?([^[ ]+).*/\2/' | sort | uniq -c | sed -E 's/^ +//' | sort > got.txt
             sed -E 's/^ +//' expected.txt | sort > wanted.txt

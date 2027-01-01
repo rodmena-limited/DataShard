@@ -1,0 +1,9 @@
+      1 test_append_files_checks.py::test_a_manifest_is_read_once_for_all_checks
+      2 test_append_files_checks.py::test_files_of_a_spec_that_datashard_does_not_create_are_accepted
+      1 test_manifest_compaction_size.py::test_automatic_compaction_keeps_the_order_of_the_rows
+      2 test_missing_storage.py::test_a_path_through_a_symbolic_link_and_a_parent_is_the_one_of_the_kernel
+      1 test_readers_do_not_wait.py::test_a_reader_does_not_warn_between_the_two_writes_of_a_commit
+      1 test_shared_s3_clients.py::test_a_client_that_takes_long_does_not_stop_other_tables
+      1 test_shared_s3_clients.py::test_a_guard_concerns_only_the_deletes_of_its_thread
+      1 test_shared_s3_clients.py::test_a_log_handler_can_open_a_table_while_a_client_is_created
+      1 test_shared_s3_clients.py::test_a_signal_handler_can_open_a_table_while_a_client_is_created
