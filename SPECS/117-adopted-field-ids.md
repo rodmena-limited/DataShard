@@ -16,6 +16,6 @@ Solution domain: schema identity in Iceberg; concept: compare field ids as well 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
+- [x] REQ-01: `tests/test_schema_adoption.py::test_two_first_appends_that_number_the_columns_differently`
+- [x] REQ-02: `tests/test_schema_adoption.py::test_one_transaction_uses_one_schema`
+- [x] REQ-03: `tests/test_schema_adoption.py::test_two_first_appends_with_the_same_schema_both_commit`

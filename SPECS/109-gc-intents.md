@@ -54,22 +54,22 @@
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
-- [ ] REQ-10: not verified yet
-- [ ] REQ-11: not verified yet
-- [ ] REQ-12: not verified yet
-- [ ] REQ-13: not verified yet
-- [ ] REQ-14: not verified yet
-- [ ] REQ-15: not verified yet
-- [ ] REQ-16: not verified yet
-- [ ] REQ-17: not verified yet
-- [ ] REQ-18: not verified yet
-- [ ] REQ-19: not verified yet
+- [x] REQ-01: `tests/test_gc_intents.py::test_the_intent_exists_before_the_first_delete`; `tests/test_gc_intents.py::test_an_intent_holds_at_most_1000_paths`; `tests/test_gc_intents.py::test_manifests_are_announced_before_they_are_deleted`; `tests/test_suspended_writer.py::test_a_writer_resumes_while_a_collector_deletes_its_manifests`
+- [x] REQ-02: `tests/test_gc_interleavings.py::test_leaving_out_a_step_loses_a_file`: without the second look a file is lost
+- [x] REQ-03: `tests/test_gc_interleavings.py::test_no_file_is_lost_in_any_interleaving`; `tests/test_gc_interleavings.py::test_no_file_is_lost_with_two_collections`; the CI job `interleavings` on e23e721: 2,832 orders with up to three planned changes of turn, and 3,000 random orders with two collections, lost no file
+- [x] REQ-04: `tests/test_gc_intents.py::test_a_short_transaction_reads_no_intents`; `tests/test_gc_intents.py::test_an_intent_does_not_block_rows_written_by_the_transaction`; control `_without_reading_intents` loses a file
+- [x] REQ-05: `tests/test_gc_intents.py::test_a_writer_fails_before_the_commit_when_its_file_is_announced`; `tests/test_gc_intents.py::test_a_writer_continues_when_the_intent_is_removed`; `probe_v0120_gc_announces_deletes.py` with the collector stopped inside `os.unlink` (0.11.3: append True, table unreadable)
+- [x] REQ-06: `tests/test_gc_intents.py::test_a_missing_file_is_refused_before_the_commit`; `tests/test_gc_intents.py::test_a_transaction_open_for_25_hours_fails_if_its_file_was_collected`
+- [x] REQ-07: `tests/test_gc_intents.py::test_a_transaction_open_for_25_hours_commits_if_its_file_is_there`; control `_with_the_old_marker_kept` loses a file
+- [x] REQ-08: `tests/test_gc_intents.py::test_the_next_collection_finishes_a_killed_one`; `tests/test_gc_intents.py::test_the_intent_of_a_running_collection_stays`; `tests/test_gc_intents.py::test_a_young_file_with_an_announced_name_is_kept`
+- [x] REQ-09: `tests/test_gc_intents.py::test_a_collection_that_was_suspended_after_its_last_look_deletes_nothing`; `tests/test_gc_intents.py::test_a_collection_that_is_suspended_between_two_deletes_stops`; on S3 `tests/test_s3_faults.py::test_no_delete_is_sent_after_the_deletion_window`
+- [x] REQ-10: `tests/test_gc_intents.py::test_an_orphan_is_deleted_and_the_intent_is_removed`; `probe_v0120_gc_announces_deletes.py` an-orphan-is-still-deleted
+- [x] REQ-11: `tests/test_gc_intents.py::test_a_killed_collection_blocks_its_files_for_an_hour`; `tests/test_gc_intents.py::test_an_unreadable_intent_blocks_existing_files_until_it_expires`
+- [x] REQ-12: `tests/test_gc_intents.py::test_an_intent_stays_when_the_answer_to_a_delete_is_unknown`; on S3 `tests/test_s3_faults.py::test_an_intent_stays_when_s3_does_not_answer_the_deletes`
+- [x] REQ-13: `tests/test_s3_faults.py::test_an_intent_stays_when_a_delete_had_to_be_repeated` with an answer, with HTTP 503 and with a lost answer; `tests/test_gc_intents.py::test_an_intent_stays_when_a_delete_was_sent_twice`
+- [x] REQ-14: `tests/test_suspended_writer.py::test_a_writer_whose_host_was_paused` after 20 hours (files kept) and 25 hours (files collected); on S3 `tests/test_s3_faults.py::test_a_commit_after_the_host_was_paused`
+- [x] REQ-15: `tests/test_gc_intents.py::test_a_full_disk_has_room_for_a_shorter_announcement`; `tests/test_gc_intents.py::test_a_collection_that_cannot_announce_deletes_no_data_file`
+- [x] REQ-16: `tests/test_gc_intents.py::test_a_collection_keeps_the_files_of_a_table_that_was_created_again`
+- [x] REQ-17: `tests/test_gc_intents.py::test_a_collection_that_is_suspended_between_two_deletes_stops` with the time shown by the file server only
+- [x] REQ-18: `tests/test_gc_intents.py::test_a_file_that_is_gone_already_does_not_move_the_clock`
+- [x] REQ-19: `probe_v0120_old_and_new_clients_on_one_table.py` with 0.11.3 from PyPI: 200 of 200 confirmed appends on local storage while 364 files and manifests were deleted, and 200 of 200 on moto while 309 were deleted; both versions read the same rows

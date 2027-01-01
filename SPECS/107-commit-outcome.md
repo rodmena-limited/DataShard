@@ -91,42 +91,42 @@
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
-- [ ] REQ-10: not verified yet
-- [ ] REQ-11: not verified yet
-- [ ] REQ-12: not verified yet
-- [ ] REQ-13: not verified yet
-- [ ] REQ-14: not verified yet
-- [ ] REQ-15: not verified yet
-- [ ] REQ-16: not verified yet
-- [ ] REQ-17: not verified yet
-- [ ] REQ-18: not verified yet
-- [ ] REQ-19: not verified yet
-- [ ] REQ-20: not verified yet
-- [ ] REQ-21: not verified yet
-- [ ] REQ-22: not verified yet
-- [ ] REQ-23: not verified yet
-- [ ] REQ-24: not verified yet
-- [ ] REQ-25: not verified yet
-- [ ] REQ-26: not verified yet
-- [ ] REQ-27: not verified yet
-- [ ] REQ-28: not verified yet
-- [ ] REQ-29: not verified yet
-- [ ] REQ-30: not verified yet
-- [ ] REQ-31: not verified yet
-- [ ] REQ-32: not verified yet
-- [ ] REQ-33: not verified yet
-- [ ] REQ-34: not verified yet
-- [ ] REQ-35: not verified yet
-- [ ] REQ-36: not verified yet
-- [ ] REQ-37: not verified yet
-- [ ] REQ-38: not verified yet
-- [ ] REQ-39: not verified yet
+- [x] REQ-01: `tests/test_s3_faults.py::test_a_lost_answer_at_the_commit_point_is_a_commit` with 1, 2 and 3 lost answers; `probe_v0120_commit_outcome.py` one-lost-answer: append True, rows [1, 2] (0.11.3: table unreadable)
+- [x] REQ-02: `tests/test_s3_faults.py::test_a_refused_create_with_other_bytes_is_retried`: rows [1, 2, 9]
+- [x] REQ-03: `tests/test_s3_faults.py::test_a_create_that_was_not_stored_is_sent_again` with 1, 3 and 5 refused PUTs; after 3 attempts `tests/test_s3_faults.py::test_a_create_that_keeps_failing_is_ambiguous_and_keeps_the_files`
+- [x] REQ-04: `tests/test_s3_faults.py::test_a_version_that_cannot_be_read_back_is_ambiguous`; `tests/test_commit_outcome.py::test_an_ambiguous_commit_keeps_files_and_markers`
+- [x] REQ-05: `tests/test_commit_outcome.py::test_an_interrupt_after_the_commit_point_keeps_the_rows`; `tests/test_commit_outcome.py::test_rollback_after_a_commit_changes_nothing`; `tests/test_commit_outcome.py::test_a_second_interrupt_while_the_first_is_handled_keeps_the_rows`; `probe_v0120_interrupt_at_any_instruction.py` on e23e721: an interrupt at every third instruction of an append, 4,610 runs without and 8,773 runs with a lost race, no row lost or stored twice and no wrong outcome
+- [x] REQ-06: `tests/test_commit_outcome.py::test_a_failure_before_the_commit_point_leaves_no_files`; `tests/test_commit_outcome.py::test_an_interrupted_data_write_leaves_no_file`
+- [x] REQ-07: asserted for `committed`, `not_committed` and `unknown` in `tests/test_commit_outcome.py` and `tests/test_s3_faults.py`; `tests/test_commit_outcome.py::test_a_lock_timeout_is_reported_as_not_committed`
+- [x] REQ-08: `tests/test_suspended_writer.py::test_a_commit_that_others_built_on_is_recognised`; `tests/test_suspended_writer.py::test_a_stalled_writer_notices_that_fewer_versions_are_kept_now`; `tests/test_commit_outcome.py::test_a_hint_that_moved_on_within_the_kept_versions_is_still_a_commit`; `tests/test_commit_outcome.py::test_a_writer_that_is_only_a_few_versions_behind_gets_a_conflict`
+- [x] REQ-09: `tests/test_commit_outcome.py::test_a_stalled_writer_that_recreates_a_collected_version_commits_again`
+- [x] REQ-10: `tests/test_commit_outcome.py::test_a_stalled_metadata_change_reports_an_unknown_outcome`
+- [x] REQ-11: `tests/test_suspended_writer.py::test_a_writer_that_was_suspended_before_the_create`; `tests/test_suspended_writer.py::test_a_writer_that_was_suspended_inside_the_create` after 20 hours (files kept) and 25 hours (files collected); a relocation: `tests/test_commit_repairs.py::test_a_relocation_without_its_manifests_is_taken_back`
+- [x] REQ-12: `tests/test_commit_in_progress.py::test_a_running_commit_refuses_other_calls`: four calls at four moments, from a handler and from a thread; `tests/test_commit_in_progress.py::test_a_transaction_can_be_rolled_back_or_used_again_after_a_commit`
+- [x] REQ-13: `tests/test_local_durability.py::test_a_commit_whose_directory_cannot_be_synced_is_reported_as_unknown`; `tests/test_local_durability.py::test_the_directory_is_synced_after_an_interrupt_before_the_sync`
+- [x] REQ-14: `tests/test_suspended_writer.py::test_a_writer_that_was_suspended_inside_the_create`: the next attempt finds the files gone and raises `FileNotFoundError` with `not_committed`
+- [x] REQ-15: `tests/test_suspended_writer.py::test_an_interrupt_after_the_version_was_taken_back`; `tests/test_suspended_writer.py::test_a_lost_answer_while_the_version_is_taken_back`
+- [x] REQ-16: `tests/test_suspended_writer.py::test_rows_that_others_added_to_a_version_without_files_are_not_taken_back`; a change of the properties survives: `tests/test_suspended_writer.py::test_a_change_of_the_properties_survives_when_the_version_before_it_is_taken_back`
+- [x] REQ-17: `tests/test_suspended_writer.py::test_a_commit_whose_version_was_superseded_and_collected`: Ctrl-C, `SystemExit` and an I/O error, after 0, 2 and 25 hours; control `tests/test_suspended_writer.py::test_a_collected_version_of_another_writer_is_not_claimed`; `probe_v0120_writer_suspended_after_the_commit.py`
+- [x] REQ-18: `tests/test_suspended_writer.py::test_a_collected_version_that_nothing_names_any_more_is_reported_as_unknown`
+- [x] REQ-19: `tests/test_suspended_writer.py::test_a_commit_whose_files_were_rewritten_and_collected`; `tests/test_commit_repairs.py::test_a_writer_that_is_suspended_while_it_looks_for_its_files`; `tests/test_commit_repairs.py::test_a_relocation_that_is_suspended_during_maintenance`; probe files-were-rewritten
+- [x] REQ-20: `tests/test_suspended_writer.py::test_the_snapshot_before_it_was_expired_by_another_writer`
+- [x] REQ-21: `tests/test_suspended_writer.py::test_other_changes_of_a_transaction_whose_rows_are_taken_back`
+- [x] REQ-22: `tests/test_commit_repairs.py::test_a_snapshot_without_files_that_an_operator_deleted`; `tests/test_commit_repairs.py::test_the_version_that_replaced_the_rows_decides`; `probe_v0120_writer_suspended_in_the_commit.py` files-collected-and-snapshot-removed
+- [x] REQ-23: `tests/test_commit_repairs.py::test_the_schema_of_a_first_append_that_is_taken_back`; probe first-append-with-a-schema
+- [x] REQ-24: `tests/test_commit_repairs.py::test_a_restored_snapshot_names_no_missing_parent`
+- [x] REQ-25: `tests/test_commit_repairs.py::test_a_failed_create_when_the_versions_cannot_be_listed` at once (`not_committed`) and after 2 hours (`unknown`)
+- [x] REQ-26: `tests/test_commit_repairs.py::test_a_manifest_that_the_commit_itself_replaced_may_be_gone` with and without an expiry, alone and with another commit
+- [x] REQ-27: `tests/test_commit_repairs.py::test_the_snapshot_that_is_needed_again_is_protected`
+- [x] REQ-28: `tests/test_commit_repairs.py::test_a_commit_is_not_taken_back_to_a_snapshot_without_files`
+- [x] REQ-29: `tests/test_commit_repairs.py::test_the_snapshot_that_is_needed_again_is_protected`: one of two snapshots is left
+- [x] REQ-30: `tests/test_commit_taken_back.py::test_a_commit_whose_files_exist_is_not_taken_back`: no version follows, with the error rules of local storage and of S3
+- [x] REQ-31: `tests/test_commit_taken_back.py::test_a_writer_waits_for_a_collector_that_is_deleting`; `tests/test_commit_taken_back.py::test_a_writer_does_not_wait_longer_than_a_collector_deletes` with the limit set to 1.5 s; `tests/test_suspended_writer.py::test_a_writer_resumes_while_a_collector_deletes_its_manifests` inside the create
+- [x] REQ-32: `tests/test_commit_taken_back.py::test_a_commit_whose_files_exist_is_not_taken_back`: `unknown` with an intent that is 30 minutes old, True with one that is 2 hours old; control `tests/test_commit_taken_back.py::test_an_announcement_does_not_hide_the_owner_of_the_version`
+- [x] REQ-33: `tests/test_commit_taken_back.py::test_another_long_pause_before_the_version_that_takes_it_back`: others append, set properties or do nothing
+- [x] REQ-34: `tests/test_commit_taken_back.py::test_one_error_of_the_storage_while_a_commit_is_taken_back`: one failure before or after each storage call; the table is readable each time
+- [x] REQ-35: `tests/test_commit_taken_back.py::test_a_missing_file_is_noticed_before_the_wait`
+- [x] REQ-36: `tests/test_commit_taken_back.py::test_an_interrupt_ends_the_wait`
+- [x] REQ-37: `tests/test_commit_taken_back.py::test_manifests_that_cannot_be_read_do_not_start_it`, alone and while a manifest that the commit had replaced is gone
+- [x] REQ-38: `tests/test_commit_taken_back.py::test_a_version_that_others_built_on_is_not_deleted`; the version is deleted above a gap: `tests/test_commit_taken_back.py::test_another_long_pause_before_the_version_that_takes_it_back`
+- [x] REQ-39: `tests/test_commit_taken_back.py::test_a_late_first_write_is_recognised`

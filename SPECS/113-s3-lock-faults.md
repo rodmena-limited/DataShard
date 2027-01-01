@@ -30,15 +30,15 @@ Solution domain: lease-based distributed locks; concept: unique owner id per acq
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
-- [ ] REQ-10: not verified yet
-- [ ] REQ-11: not verified yet
-- [ ] REQ-12: not verified yet
+- [x] REQ-01: `tests/test_s3_lock_faults.py::test_a_fault_while_the_lock_is_taken_costs_no_lease`; `probe_v0120_s3_lock_faults.py` lock-lost-answer: 0.4 s (0.11.3: 60.6 s)
+- [x] REQ-02: `tests/test_s3_lock_faults.py::test_a_renewal_whose_answer_is_lost_keeps_the_lock`
+- [x] REQ-03: `tests/test_s3_lock_faults.py::test_a_fault_while_the_lock_is_taken_costs_no_lease`; `tests/test_s3_lock_faults.py::test_an_acquire_gives_up_at_its_deadline_when_s3_does_not_answer`
+- [x] REQ-04: `tests/test_s3_lock_faults.py::test_a_permanent_error_while_the_lock_is_taken_is_raised_at_once`
+- [x] REQ-05: `tests/test_s3_faults.py::test_a_probe_that_meets_an_outage_raises_and_is_asked_again` with the outage at each of the three PUTs
+- [x] REQ-06: `tests/test_s3_lock_faults.py::test_a_fast_clock_does_not_take_over_a_live_lock`; probe a-fast-clock: server clock one hour behind, lock kept (0.11.3: taken)
+- [x] REQ-07: `tests/test_s3_lock_faults.py::test_each_renewal_changes_the_lock_object`
+- [x] REQ-08: `tests/test_s3_lock_faults.py::test_an_abandoned_lock_is_taken_over_after_the_lease`
+- [x] REQ-09: `tests/test_s3_lock_faults.py::test_a_lock_that_could_not_be_released_costs_no_lease`
+- [x] REQ-10: `tests/test_s3_lock_faults.py::test_a_lock_of_unknown_age_is_not_taken_over`
+- [x] REQ-11: `tests/test_s3_lock_faults.py::test_a_polling_lock_that_cannot_be_read_back_costs_no_lease` with 1, 2 and 4 failed reads; `tests/test_s3_lock_faults.py::test_a_lagging_hint_does_not_block_a_polling_lock`
+- [x] REQ-12: `pyproject.toml` names it; the parameter lists of botocore 1.35.2, 1.35.68 and 1.35.69 were compared

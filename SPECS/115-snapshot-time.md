@@ -23,9 +23,9 @@ Solution domain: hybrid logical clocks; concept: one time source, bounded monoto
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
+- [x] REQ-01: `tests/test_snapshot_time.py::test_s3_snapshots_use_the_server_clock`; `tests/test_snapshot_time.py::test_the_server_clock_corrects_only_a_real_difference`; `tests/test_snapshot_time.py::test_an_answer_without_a_date_changes_nothing`; `probe_v0120_snapshot_time.py` with the server clock one hour behind: 0.6 s from the server's time (0.11.3: 3,599.6 s)
+- [x] REQ-02: `tests/test_snapshot_time.py::test_a_parent_a_little_ahead_is_followed_by_one_millisecond`
+- [x] REQ-03: `tests/test_snapshot_time.py::test_a_parent_far_ahead_does_not_move_later_snapshots`
+- [x] REQ-04: `tests/test_snapshot_time.py::test_the_snapshot_log_never_falls`
+- [x] REQ-05: `tests/test_snapshot_time.py::test_retention_by_count_keeps_the_latest_commits`; probe retention-by-count (0.11.3 keeps 2 snapshots for `retain_last=1`)
+- [x] REQ-06: `tests/test_snapshot_time.py::test_ages_are_measured_on_the_clock_of_the_filesystem`; `tests/test_snapshot_time.py::test_local_snapshots_use_the_clock_of_the_filesystem`

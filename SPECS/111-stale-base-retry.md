@@ -15,6 +15,6 @@ Solution domain: optimistic concurrency; concept: a removed base is a conflict, 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
+- [x] REQ-01: `tests/test_commit_outcome.py::test_a_transaction_whose_base_expired_is_built_again`; `probe_v0120_gc_keeps_files_of_readers.py` a-transaction-whose-base-expired: rows [0, 1, 2, 9] (0.11.3: RuntimeError, rows lost)
+- [x] REQ-02: `tests/test_commit_outcome.py::test_a_missing_manifest_list_of_the_current_snapshot_is_an_error`
+- [x] REQ-03: `tests/test_commit_outcome.py::test_a_damaged_manifest_list_is_an_error`
