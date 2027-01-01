@@ -48,10 +48,14 @@ _REPORTED = {
 
 @dataclass
 class CommitOutcome:
-    """State of one commit attempt. Its files may be deleted only in PREPARING or LOST."""
+    """State of one commit attempt. Its files may be deleted only in PREPARING or LOST.
+
+    With `lock_held` the caller holds the table lock for the whole attempt.
+    """
 
     state: str = PREPARING
     files: Optional["AttemptFiles"] = None
+    lock_held: bool = False
 
     @property
     def reported(self) -> str:

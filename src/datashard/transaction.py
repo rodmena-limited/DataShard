@@ -6,18 +6,14 @@ import copy
 import random
 import threading
 import time
-from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from .attempt_files import AttemptFiles
 from .caller_files import _CallerFilesMixin
-from .commit_outcome import COMMITTED, IN_DOUBT, PREPARING, CommitOutcome
-from .data_structures import (
-    DataFile,
-    Schema,
-    TableMetadata,
-)
+from .commit_outcome import COMMITTED, IN_DOUBT, LOST, PREPARING, CommitOutcome
+from .data_structures import Schema, TableMetadata
 from .elapsed import Stopwatch
+from .exceptions import LockTimeoutError
 from .file_manager import FileManager
 from .fork_safety import reset_after_fork
 from .inflight_markers import _INFLIGHT_PATH, _InflightMixin  # noqa: F401 - re-exported
@@ -31,25 +27,17 @@ from .schema_adoption import adopt_schema_mutator, with_adopted_schema
 from .snapshot_manager import SnapshotManager
 from .transaction_append import _AppendMixin
 from .transaction_commit import _CommitOpsMixin
+from .transaction_plan import plan_operations
 
 logger = get_logger(__name__)
 
 _BUSY = "A commit() or rollback() of this transaction is running, and its result decides what happens to it"
 
 MAX_COMMIT_ATTEMPTS = 50
-
-
-@dataclass
-class _Plan:
-    """Queued operations of one transaction, partitioned for commit."""
-
-    append_files: List[DataFile] = field(default_factory=list)
-    deleted_paths: Set[str] = field(default_factory=set)
-    expire_cutoff: Optional[int] = None
-    retain_last: Optional[int] = None
-    properties: Dict[str, Optional[str]] = field(default_factory=dict)
-    compact: bool = False
-    replace: bool = False
+# After this many lost attempts the next ones hold the table lock from start to end.
+OPTIMISTIC_ATTEMPTS = 3
+# No new attempt starts after this time, except for the first one with the lock.
+COMMIT_TIMEOUT_SECONDS = 300.0
 
 
 class Transaction(_InflightMixin, _CallerFilesMixin, _AppendMixin, _CommitOpsMixin):
@@ -236,37 +224,14 @@ class Transaction(_InflightMixin, _CallerFilesMixin, _AppendMixin, _CommitOpsMix
         """Queue a rewrite of the active manifests into one (no-op below 2 manifests)."""
         return self._queue({"type": "compact_manifests"})
 
-    def _plan_operations(self) -> _Plan:
-        plan = _Plan()
-        for operation in self._operations:
-            kind = operation["type"]
-            if kind == "append_files":
-                plan.append_files.extend(operation["files"])
-            elif kind == "delete_files":
-                plan.deleted_paths.update(operation["file_paths"])
-            elif kind == "expire_snapshots":
-                cutoff = operation.get("older_than_ms")
-                if cutoff is not None:
-                    cutoff = int(cutoff)
-                    plan.expire_cutoff = cutoff if plan.expire_cutoff is None else max(plan.expire_cutoff, cutoff)
-                keep = operation.get("retain_last")
-                if keep is not None:
-                    plan.retain_last = int(keep) if plan.retain_last is None else min(plan.retain_last, int(keep))
-            elif kind == "set_properties":
-                plan.properties.update(operation["properties"])
-            elif kind == "compact_manifests":
-                plan.compact = True
-            elif kind == "mark_replace":
-                plan.replace = True
-            else:
-                raise RuntimeError(f"Unknown queued operation type {kind!r}")
-        return plan
-
     def commit(self) -> bool:
         """Commit the transaction with ACID properties using Optimistic Concurrency Control.
 
         - A conflict (ConcurrentModificationException) is retried with backoff on a fresh
-          base; nothing of the lost attempt is referenced.
+          base; nothing of the lost attempt is referenced. A LockTimeoutError counts as a
+          conflict. After three of them an attempt holds the table lock from start to end,
+          so other writers cannot win again and again. The last error is raised after
+          five minutes.
         - AmbiguousCommitError: the commit may have succeeded. The files are kept, because
           a durable snapshot may reference them; garbage collection removes true orphans.
         - Any other exception, including an interrupt, ends the transaction by what really
@@ -302,18 +267,25 @@ class Transaction(_InflightMixin, _CallerFilesMixin, _AppendMixin, _CommitOpsMix
             self._stop_ending(token)
 
     def _commit_with_retries(self) -> bool:
+        deadline = time.monotonic() + COMMIT_TIMEOUT_SECONDS
         for attempt in range(1, MAX_COMMIT_ATTEMPTS + 1):
+            exclusive = attempt > OPTIMISTIC_ATTEMPTS
             try:
                 with self._lock:
-                    self._outcome = CommitOutcome()
-                    self._commit_once(first=attempt == 1)
+                    self._outcome = CommitOutcome(lock_held=exclusive)
+                    if exclusive:
+                        self.metadata_manager.run_exclusively(lambda: self._commit_once(first=False))
+                    else:
+                        self._commit_once(first=attempt == 1)
                     self._finish_committed()
                 return True
-            except ConcurrentModificationException:
+            except (ConcurrentModificationException, LockTimeoutError):
+                if self._outcome.state not in (PREPARING, LOST):
+                    raise
                 # Nothing this attempt wrote is referenced by any snapshot. Drop its
                 # manifests now rather than leaving a pair of orphans per retry (#74).
                 self._discard_attempt_files()
-                if attempt == MAX_COMMIT_ATTEMPTS:
+                if attempt == MAX_COMMIT_ATTEMPTS or (exclusive and time.monotonic() >= deadline):
                     raise
             delay = min(0.010 * (2 ** attempt), 2.0)
             time.sleep(delay + random.uniform(0, delay * 0.5))
@@ -330,7 +302,7 @@ class Transaction(_InflightMixin, _CallerFilesMixin, _AppendMixin, _CommitOpsMix
         if base_metadata is None:
             raise RuntimeError("No current metadata - table is not initialized")
 
-        plan = self._plan_operations()
+        plan = plan_operations(self._operations)
         new_files = [data_file.file_path for data_file in plan.append_files]
         self._outcome.files = AttemptFiles(self, new_files, lambda: self._attempt_files)
         mutators: List[Callable[[TableMetadata], None]] = []

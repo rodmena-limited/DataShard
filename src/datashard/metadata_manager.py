@@ -18,7 +18,7 @@ that find a newer version (version_hint.py).
 
 import json
 import threading
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from .commit_outcome import CommitOutcome, publish_version
 from .data_structures import HistoryEntry, Snapshot, TableMetadata
@@ -40,6 +40,7 @@ from .version_hint import (
     _METADATA_FILE_RE,
     DEFAULT_PREVIOUS_VERSIONS_MAX,
     PREVIOUS_VERSIONS_MAX_PROPERTY,
+    TABLE_LOCK_PATH,
     _VersionHintMixin,
     metadata_file_name,
     previous_versions_max,
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
     from .storage_backend import StorageBackend
 
 logger = get_logger(__name__)
+
+T = TypeVar("T")
 
 __all__ = [
     "MetadataManager",
@@ -85,7 +88,12 @@ class MetadataManager(_VersionHintMixin):
         self.storage = storage
         self.metadata_path = "metadata"  # Relative to table_path
         self.current_version = 0
+        # Guards current_version. No I/O happens while it is held.
         self._lock = threading.RLock()
+        # One thread at a time commits through this object. Readers do not take this lock.
+        self._commit_lock = threading.RLock()
+        # The thread that holds the table lock through this object.
+        self._committing_thread: Optional[int] = None
         # URI of the root this table is opened at (what foreign readers see, #87)
         self.location_uri = location_uri(storage, table_path)
         # Location recorded in the last metadata read: differs from location_uri
@@ -96,12 +104,36 @@ class MetadataManager(_VersionHintMixin):
         self._warned_metadata_bytes = 0
         # Distributed lock (flock locally, CAS lease on S3): contention reducer
         # only - correctness rests on the exclusive create of v{N}.metadata.json.
-        self.lock_provider = self.storage.create_lock(".locks/metadata.lock", timeout=30.0)
+        self.lock_provider = self.storage.create_lock(TABLE_LOCK_PATH, timeout=30.0)
         # Directories are created by initialize_table(), not here (#72).
         reset_after_fork(self)
 
     def _after_fork_in_child(self) -> None:
         self._lock = threading.RLock()
+        self._commit_lock = threading.RLock()
+        self._committing_thread = None
+
+    def run_exclusively(self, action: Callable[[], T]) -> T:
+        """Run `action` while this thread holds the table lock.
+
+        Other threads that commit through this object wait for it. Readers do not.
+
+        Raises:
+            LockTimeoutError: the lock was not free in time; `action` did not run.
+            TableLockInUse: called from inside another `action`.
+        """
+        def owned() -> T:
+            try:
+                self._committing_thread = threading.get_ident()
+                return action()
+            finally:
+                self._committing_thread = None
+
+        with self._commit_lock:
+            return run_locked(self.lock_provider, owned)
+
+    def _holds_table_lock(self) -> bool:
+        return self._committing_thread == threading.get_ident() and self.lock_provider.is_held()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -113,8 +145,7 @@ class MetadataManager(_VersionHintMixin):
             LegacyLayoutError: a pre-0.10 table lives here (migrate it instead).
             AmbiguousCommitError: the write failed and may still have been stored.
         """
-        with self._lock:
-            return run_locked(self.lock_provider, lambda: self._initialize_locked(metadata))
+        return self.run_exclusively(lambda: self._initialize_locked(metadata))
 
     def _initialize_locked(self, metadata: TableMetadata) -> TableMetadata:
         started = Stopwatch.start(self.storage.known_clock_ms)
@@ -144,13 +175,22 @@ class MetadataManager(_VersionHintMixin):
         version; probe=False (the write path) skips that round trip because a
         commit conflict reveals the same thing (see version_hint).
         """
+        found = self.refresh_with_version(probe)
+        return found[0] if found else None
+
+    def refresh_with_version(self, probe: bool = True) -> Optional[Tuple[TableMetadata, int]]:
+        """Like refresh(), with the version that was read."""
+        info = self._current_version_info(probe=probe)
+        if info is None:
+            return None
+        metadata, version = self._read_version_or_newer(*info)
+        self._saw_version(version)
+        return metadata, version
+
+    def _saw_version(self, version: int) -> None:
+        """Threads can finish their reads in another order than the versions have."""
         with self._lock:
-            info = self._current_version_info(probe=probe)
-            if info is None:
-                return None
-            version, metadata_file = info
-            metadata, self.current_version = self._read_version_or_newer(version, metadata_file)
-            return metadata
+            self.current_version = max(self.current_version, version)
 
     def _read_version_or_newer(self, version: int, metadata_file: str) -> Tuple[TableMetadata, int]:
         """The metadata of `version`, or of the newest version if its file is gone.
@@ -181,7 +221,8 @@ class MetadataManager(_VersionHintMixin):
         3. Advance the hint (best effort, only-if-greater).
 
         `outcome` tells the caller what happened when this method raises: files written
-        for the commit may be deleted only if it is not in doubt and not committed.
+        for the commit may be deleted only if it is not in doubt and not committed. With
+        `outcome.lock_held` the caller runs inside run_exclusively().
 
         Raises:
             ConcurrentModificationException: clean conflict - safe to retry.
@@ -190,10 +231,11 @@ class MetadataManager(_VersionHintMixin):
             LockTimeoutError: the lock was not free in time; nothing was written.
         """
         settled = outcome if outcome is not None else CommitOutcome()
-        with self._lock:
-            return run_locked(
-                self.lock_provider, lambda: self._commit_locked(base_metadata, new_metadata, relocate, settled)
-            )
+
+        def locked() -> TableMetadata:
+            return self._commit_locked(base_metadata, new_metadata, relocate, settled)
+
+        return locked() if settled.lock_held else self.run_exclusively(locked)
 
     def _commit_locked(
         self, base_metadata: TableMetadata, new_metadata: TableMetadata, relocate: bool, outcome: CommitOutcome
@@ -225,7 +267,7 @@ class MetadataManager(_VersionHintMixin):
         except ConcurrentModificationException:
             self._heal_after_conflict(version)
             raise
-        self.current_version = next_version
+        self._saw_version(next_version)
         return new_metadata
 
     # ------------------------------------------------------------ helpers

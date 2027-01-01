@@ -14,15 +14,14 @@ documents) are detected and refused with the migration instruction (#89).
 
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from .data_structures import TableMetadata
 from .exceptions import LegacyLayoutError
 from .logging_config import get_logger
-from .table_lock import run_if_free, run_locked
+from .table_lock import run_if_free
 
 if TYPE_CHECKING:
-    from .lock_provider import LockProvider
     from .storage_backend import StorageBackend
 
 logger = get_logger(__name__)
@@ -36,6 +35,8 @@ _METADATA_FILE_RE = re.compile(r"^v(\d+)(?:-[0-9a-f]{8})?\.metadata\.json$")
 
 LEGACY_HINT_PATH = "metadata.version-hint.text"
 MIGRATED_HINT_PATH = "metadata.version-hint.text.migrated"
+
+TABLE_LOCK_PATH = ".locks/metadata.lock"
 
 # Bound on how far past the hint a reader probes (each probe is one request).
 _MAX_PROBE_AHEAD = 10_000
@@ -66,13 +67,16 @@ class _VersionHintMixin:
     table_path: str
     metadata_path: str
     storage: "StorageBackend"
-    lock_provider: "LockProvider"
     current_version: int
     _lock: threading.RLock
 
     if TYPE_CHECKING:  # provided by MetadataManager
 
         def _read_metadata_file(self, path: str) -> TableMetadata: ...
+
+        def _holds_table_lock(self) -> bool: ...
+
+        def run_exclusively(self, action: Callable[[], None]) -> None: ...
 
     # ------------------------------------------------------------------ hint I/O
 
@@ -149,13 +153,14 @@ class _VersionHintMixin:
         """Advance the hint from a reader, which must not wait for writers.
 
         Without conditional writes the lock is needed: a reader that stalled between its
-        read and its write would move the hint back to a version that may be deleted.
+        read and its write would move the hint back to a version that may be deleted. It is
+        a lock object of its own, because another thread can be committing with the shared one.
         """
-        if self.storage.supports_cas or self.lock_provider.is_held():
+        if self.storage.supports_cas or self._holds_table_lock():
             self._advance_hint(version)
             return
         try:
-            run_if_free(self.lock_provider, lambda: self._advance_hint(version))
+            run_if_free(self.storage.create_lock(TABLE_LOCK_PATH), lambda: self._advance_hint(version))
         except Exception as e:  # noqa: BLE001 - a reader may lack write permission
             logger.debug(f"Hint for {self.table_path} not healed: {e}")
 
@@ -304,10 +309,10 @@ class _VersionHintMixin:
 
         def point() -> None:
             self.storage.write_file(self.HINT_PATH, str(target).encode("utf-8"))
-            self.current_version = target
+            with self._lock:
+                self.current_version = target
 
-        with self._lock:
-            run_locked(self.lock_provider, point)
+        self.run_exclusively(point)
         logger.warning(f"Version hint for {self.table_path} set by operator to {version}")
         return metadata
 

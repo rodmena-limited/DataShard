@@ -25,7 +25,8 @@ logger = get_logger(__name__)
 # grow with the number of commits ever made (#68).
 MANIFEST_COMPACTION_THRESHOLD_PROPERTY = "datashard.manifest.compaction-threshold"
 DEFAULT_MANIFEST_COMPACTION_THRESHOLD = 64
-
+# An attempt that holds the table lock compacts only at this multiple of the threshold.
+LOCKED_COMPACTION_FACTOR = 4
 
 
 class _CommitOpsMixin:
@@ -141,8 +142,11 @@ class _CommitOpsMixin:
         # - or on an explicit compact_manifests() - the small manifests are
         # rewritten into one; entries keep their original snapshot and sequence
         # numbers (status EXISTING), so history is not falsified. The superseded
-        # manifests become unreachable and GC reclaims them.
+        # manifests become unreachable and GC reclaims them. With the table lock held,
+        # all other writers wait, so the threshold is higher.
         threshold = self._compaction_threshold(base_metadata)
+        if self._outcome.lock_held:
+            threshold *= LOCKED_COMPACTION_FACTOR
         if compact or (threshold and len(final_manifests) >= threshold):
             if len(final_manifests) >= 2:
                 final_manifests = [

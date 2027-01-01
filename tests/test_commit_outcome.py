@@ -127,6 +127,7 @@ def test_a_lock_timeout_is_reported_as_not_committed(table, monkeypatch):
     holder = load_table(table.table_path).metadata_manager.lock_provider
     holder.acquire()
     table.metadata_manager.lock_provider.lock.timeout = 0.05
+    monkeypatch.setattr("datashard.transaction.COMMIT_TIMEOUT_SECONDS", 0.5)
     try:
         with pytest.raises(LockTimeoutError) as caught:
             table.append_records([{"id": 2}])
