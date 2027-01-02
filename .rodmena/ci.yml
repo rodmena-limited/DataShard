@@ -6,50 +6,81 @@ concurrency:
 
 jobs:
 
-  ovh:
-    name: "0.12.0 on OVH Object Storage"
+  plain:
+    name: "0.12.0 from PyPI without extras"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 40
-    resources: {cpu: 4, memory_mb: 4096}
-    secrets:
-      - DATASHARD_S3_ENDPOINT
-      - DATASHARD_S3_BUCKET
-      - DATASHARD_S3_ACCESS_KEY
-      - DATASHARD_S3_SECRET_KEY
-    env:
-      DATASHARD_S3_REGION: "uk"
+    timeout_minutes: 20
+    resources: {cpu: 2, memory_mb: 3072}
     steps:
-      - name: install
+      - name: write, filter, verify, rewrite, expire and collect
+        run: |
+          rm -rf src
+          set -eu
+          uv venv --python 3.13 plain
+          uv pip install --refresh --python plain/bin/python "datashard==0.12.0"
+          cat > try_it.py <<'PY'
+          import tempfile
+
+          import datashard
+          from datashard import Schema, create_table, load_table
+
+          path = tempfile.mkdtemp() + "/table"
+          schema = Schema(schema_id=1, fields=[{"id": 1, "name": "id", "type": "long", "required": True}])
+          table = create_table(path, schema)
+          for n in range(5):
+              table.append_records([{"id": n}])
+          assert [r["id"] for r in load_table(path).scan(filter={"id": (">", 2)})] == [3, 4]
+          assert load_table(path).verify(deep=True)["ok"]
+          assert table.rewrite_data_files(min_input_files=2)["rewritten_files"] == 5
+          table.expire_snapshots(retain_last=1)
+          young = table.garbage_collect()
+          assert not any(young.values()), young
+          freed = table.garbage_collect(grace_period_ms=0, allow_short_grace=True)
+          assert freed["data_files"] == 5, freed
+          assert sorted(r["id"] for r in load_table(path).scan()) == [0, 1, 2, 3, 4]
+          print("datashard", datashard.__version__, "from", datashard.__file__, "freed", freed)
+          PY
+          plain/bin/python try_it.py
+
+  probes:
+    name: "Probe on 0.12.0 from PyPI"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 20
+    resources: {cpu: 2, memory_mb: 3072}
+    matrix:
+      probe: ["v0100_foreign_readers", "v0110_partitioned_foreign_readers", "v0120_commit_outcome", "v0120_gc_announces_deletes", "v0120_gc_keeps_files_of_readers", "v0120_s3_lock_faults", "v0120_collection_and_lock_on_s3", "v0120_fork_while_committing", "v0113_pruning_never_changes_results"]
+    steps:
+      - name: install from PyPI, without the sources of this repository
         run: |
           set -eu
+          rm -rf src
           uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          .venv/bin/python -c "import boto3, datashard, pyarrow; print('datashard', datashard.__version__, 'boto3', boto3.__version__, 'pyarrow', pyarrow.__version__)"
-      - name: the library is the one of ae92865
+          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.12.0" pyiceberg "moto[server]"
+          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.12.0' and 'site-packages' in datashard.__file__"
+      - name: probe
         run: |
           set -eu
-          cat $(find src -name '*.py' | LC_ALL=C sort) | sha256sum
-      - name: the new probe passes on the simulated server
-        run: .venv/bin/python audit/evaluations/probe_v0120_collection_and_lock_on_s3.py
-      - name: the new probe fails on two broken copies of the library
+          AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
+          export AUDIT_SRC
+          .venv/bin/python "audit/evaluations/probe_${{ matrix.probe }}.py"
+
+  mixed:
+    name: "0.11.3 and 0.12.0 from PyPI on one table"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 20
+    resources: {cpu: 4, memory_mb: 4096}
+    steps:
+      - name: install from PyPI, without the sources of this repository
         run: |
           set -eu
-          mkdir -p broken/lock broken/markers
-          cp -r src broken/lock/ && cp -r src broken/markers/
-          sed -i 's/age <= self.lease_seconds/age < -1000/' broken/lock/src/datashard/lock_provider_s3.py
-          sed -i 's/return path in self.paths or .*/return False/' broken/markers/src/datashard/gc_inflight.py
-          for name in lock markers; do
-            if diff -rq src broken/$name/src; then echo "$name: nothing was broken"; exit 1; fi
-            echo "--- broken: $name"
-            if AUDIT_ORPHANS=20 AUDIT_SRC="$PWD/broken/$name/src" .venv/bin/python audit/evaluations/probe_v0120_collection_and_lock_on_s3.py; then
-              echo "the probe did not notice it"; exit 1
-            fi
-          done
-      - name: three probes on OVH
+          rm -rf src
+          uv venv --python 3.13 .venv
+          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.12.0" pyiceberg "moto[server]"
+          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.12.0' and 'site-packages' in datashard.__file__"
+          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
+      - name: both versions write to one table
         run: |
-          failed=0
-          for probe in external_ovh_conditional_writes external_ovh_cas_commit_e2e v0120_collection_and_lock_on_s3; do
-            echo "=== $probe"
-            AUDIT_ALLOW_EXTERNAL=1 .venv/bin/python "audit/evaluations/probe_$probe.py" || failed=1
-          done
-          exit "$failed"
+          set -eu
+          AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
+          export AUDIT_SRC
+          AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
