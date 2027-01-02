@@ -21,6 +21,25 @@ jobs:
       - name: mypy
         run: .venv/bin/mypy src
 
+  docs:
+    name: "Documentation"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 15
+    steps:
+      - name: install as Read the Docs does
+        run: |
+          set -eu
+          uv venv --python "$(sed -n 's/^ *python: *"\(.*\)"$/\1/p' .readthedocs.yaml)" .venv
+          uv pip install --python .venv/bin/python -r docs/requirements.txt ".[docs]"
+      - name: build the pages
+        run: |
+          set -eu
+          .venv/bin/python -m sphinx -b html docs html
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          for page in index operating transactions; do
+            grep -q "datashard $version documentation" "html/$page.html" || { echo "$page does not name $version"; exit 1; }
+          done
+
   tests:
     name: "Tests"
     needs: [lint]
