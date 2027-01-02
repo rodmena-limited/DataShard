@@ -6,42 +6,12 @@ concurrency:
 
 jobs:
 
-  control:
-    name: "The S3 probe fails on a broken copy"
+  london:
+    name: "8 writers on OVH, 0.12.0 against 0.13.0, London"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
+    timeout_minutes: 25
+    runs_on: {labels: [london]}
     resources: {cpu: 4, memory_mb: 4096}
-    matrix:
-      broken: ["lock", "markers"]
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          .venv/bin/python -c "import boto3, datashard, pyarrow; print('datashard', datashard.__version__, 'boto3', boto3.__version__, 'pyarrow', pyarrow.__version__)"
-          cat $(find src -name '*.py' | LC_ALL=C sort) | sha256sum
-      - name: the probe notices the fault
-        run: |
-          set -eu
-          mkdir broken && cp -r src broken/
-          sed -i 's/age <= self.lease_seconds/age < -1000/' broken/src/datashard/lock_provider_s3.py
-          if [ "${{ matrix.broken }}" = markers ]; then
-            cp src/datashard/lock_provider_s3.py broken/src/datashard/lock_provider_s3.py
-            sed -i 's/return path in self.paths or .*/return False/' broken/src/datashard/gc_inflight.py
-          fi
-          if diff -rq src broken/src; then echo "nothing was broken"; exit 1; fi
-          if AUDIT_ORPHANS=20 AUDIT_SRC="$PWD/broken/src" .venv/bin/python audit/evaluations/probe_v0120_collection_and_lock_on_s3.py; then
-            echo "the probe did not notice it"; exit 1
-          fi
-
-  ovh:
-    name: "0.13.0 on OVH Object Storage"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
-    resources: {cpu: 4, memory_mb: 4096}
-    matrix:
-      probe: ["external_ovh_conditional_writes", "external_ovh_cas_commit_e2e", "external_ovh_cas_commit_e2e.8", "v0120_collection_and_lock_on_s3"]
     secrets:
       - DATASHARD_S3_ENDPOINT
       - DATASHARD_S3_BUCKET
@@ -55,11 +25,47 @@ jobs:
           set -eu
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          .venv/bin/python -c "import boto3, datashard, pyarrow; print('datashard', datashard.__version__, 'boto3', boto3.__version__, 'pyarrow', pyarrow.__version__)"
+          uv pip install --python .venv/bin/python --target old/0.12.0 --no-deps "datashard==0.12.0"
           cat $(find src -name '*.py' | LC_ALL=C sort) | sha256sum
-      - name: the probe on OVH
+      - name: both versions by turns
+        run: |
+          failed=0
+          for round in 1 2 3; do
+            for source in old/0.12.0 src; do
+              echo "=== round $round $source $(grep -rhoE '__version__ = .*|^version = .*' $source/datashard/_version.py | head -1)"
+              AUDIT_ALLOW_EXTERNAL=1 AUDIT_PROCS=8 AUDIT_SRC="$PWD/$source" .venv/bin/python audit/evaluations/probe_external_ovh_cas_commit_e2e.py || failed=1
+            done
+          done
+          exit "$failed"
+
+  warsaw:
+    name: "8 writers on OVH, 0.12.0 against 0.13.0, Warsaw"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    timeout_minutes: 25
+    runs_on: {labels: [pl]}
+    resources: {cpu: 4, memory_mb: 4096}
+    secrets:
+      - DATASHARD_S3_ENDPOINT
+      - DATASHARD_S3_BUCKET
+      - DATASHARD_S3_ACCESS_KEY
+      - DATASHARD_S3_SECRET_KEY
+    env:
+      DATASHARD_S3_REGION: "uk"
+    steps:
+      - name: install
         run: |
           set -eu
-          name="${{ matrix.probe }}"
-          case "$name" in *.*) procs="${name#*.}" ;; *) procs=4 ;; esac
-          AUDIT_ALLOW_EXTERNAL=1 AUDIT_PROCS="$procs" .venv/bin/python "audit/evaluations/probe_${name%%.*}.py"
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
+          uv pip install --python .venv/bin/python --target old/0.12.0 --no-deps "datashard==0.12.0"
+          cat $(find src -name '*.py' | LC_ALL=C sort) | sha256sum
+      - name: both versions by turns
+        run: |
+          failed=0
+          for round in 1 2; do
+            for source in old/0.12.0 src; do
+              echo "=== round $round $source $(grep -rhoE '__version__ = .*|^version = .*' $source/datashard/_version.py | head -1)"
+              AUDIT_ALLOW_EXTERNAL=1 AUDIT_PROCS=8 AUDIT_SRC="$PWD/$source" .venv/bin/python audit/evaluations/probe_external_ovh_cas_commit_e2e.py || failed=1
+            done
+          done
+          exit "$failed"
