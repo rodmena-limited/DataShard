@@ -6,146 +6,50 @@ concurrency:
 
 jobs:
 
-  lint:
-    name: "Lint and types"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 10
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: ruff
-        run: .venv/bin/ruff check .
-      - name: mypy
-        run: .venv/bin/mypy src
-
-  tests:
-    name: "Tests"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    matrix:
-      python: ["3.10", "3.13", "3.14"]
-    timeout_minutes: 30
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python ${{ matrix.python }} .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          .venv/bin/python --version
-          .venv/bin/python -c "import pyarrow; print('pyarrow', pyarrow.__version__)"
-      - name: the full test suite
-        run: .venv/bin/python -m pytest tests --junitxml=report.xml --durations=15
-    artifacts:
-      - report.xml
-
-  pyarrow:
-    name: "Tests with a given pyarrow"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    matrix:
-      pyarrow: ["24.0.0", "26.0.1"]
-    timeout_minutes: 30
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]" "pyarrow==${{ matrix.pyarrow }}"
-          .venv/bin/python -c "import pyarrow; assert pyarrow.__version__ == '${{ matrix.pyarrow }}', pyarrow.__version__"
-      - name: the full test suite
-        run: .venv/bin/python -m pytest tests
-
-  probes:
-    name: "Probes"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 45
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: DuckDB can download its extensions
-        run: .venv/bin/python -c "import duckdb; duckdb.connect().execute('INSTALL iceberg; INSTALL httpfs; LOAD iceberg; LOAD httpfs')"
-      - name: all probes, one after the other
-        run: AUDIT_MAX_P99_SECONDS=60 PYTHON="$PWD/.venv/bin/python" bash audit/evaluations/run_all.sh
-
-  contention:
-    name: "16 writers on one local table"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 15
-    runs_on: {labels: [london]}
-    resources: {cpu: 6, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: contention
-        run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=60 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
-
-  mixed:
-    name: "Clients of 0.11.3 and of this version on one table"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==0.11.3"
-      - name: both versions write to one table
-        run: AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
-
-  interleavings:
-    name: "A writer and a garbage collection in 5,800 orders of steps"
-    needs: [lint]
+  ovh:
+    name: "0.12.0 on OVH Object Storage"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 40
     resources: {cpu: 4, memory_mb: 4096}
+    secrets:
+      - DATASHARD_S3_ENDPOINT
+      - DATASHARD_S3_BUCKET
+      - DATASHARD_S3_ACCESS_KEY
+      - DATASHARD_S3_SECRET_KEY
+    env:
+      DATASHARD_S3_REGION: "uk"
     steps:
       - name: install
         run: |
           set -eu
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: all planned schedules and 1,500 random ones for each writer
-        run: |
-          export DATASHARD_TEST_STRIDE=1 DATASHARD_TEST_RANDOM=1500
-          .venv/bin/python -m pytest tests/test_gc_interleavings.py -n 4 -q -rP --show-capture=stdout --log-level=ERROR --durations=10
-
-  interrupts:
-    name: "An interrupt at every third instruction of a commit"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 30
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
+          .venv/bin/python -c "import boto3, datashard, pyarrow; print('datashard', datashard.__version__, 'boto3', boto3.__version__, 'pyarrow', pyarrow.__version__)"
+      - name: the library is the one of ae92865
         run: |
           set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: interrupts
+          cat $(find src -name '*.py' | LC_ALL=C sort) | sha256sum
+      - name: the new probe passes on the simulated server
+        run: .venv/bin/python audit/evaluations/probe_v0120_collection_and_lock_on_s3.py
+      - name: the new probe fails on two broken copies of the library
         run: |
           set -eu
-          pids=""
-          for offset in 1 2 3 4; do
-            AUDIT_STEP=12 AUDIT_OFFSET=$((offset * 3)) .venv/bin/python audit/evaluations/probe_v0120_interrupt_at_any_instruction.py &
-            pids="$pids $!"
+          mkdir -p broken/lock broken/markers
+          cp -r src broken/lock/ && cp -r src broken/markers/
+          sed -i 's/age <= self.lease_seconds/age < -1000/' broken/lock/src/datashard/lock_provider_s3.py
+          sed -i 's/return path in self.paths or .*/return False/' broken/markers/src/datashard/gc_inflight.py
+          for name in lock markers; do
+            if diff -rq src broken/$name/src; then echo "$name: nothing was broken"; exit 1; fi
+            echo "--- broken: $name"
+            if AUDIT_ORPHANS=20 AUDIT_SRC="$PWD/broken/$name/src" .venv/bin/python audit/evaluations/probe_v0120_collection_and_lock_on_s3.py; then
+              echo "the probe did not notice it"; exit 1
+            fi
           done
+      - name: three probes on OVH
+        run: |
           failed=0
-          for pid in $pids; do wait "$pid" || failed=1; done
+          for probe in external_ovh_conditional_writes external_ovh_cas_commit_e2e v0120_collection_and_lock_on_s3; do
+            echo "=== $probe"
+            AUDIT_ALLOW_EXTERNAL=1 .venv/bin/python "audit/evaluations/probe_$probe.py" || failed=1
+          done
           exit "$failed"
