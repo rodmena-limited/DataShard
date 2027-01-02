@@ -5,7 +5,84 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.12.0] - 2027-01-01
+## [0.13.0] - 2027-01-02
+
+The last of three releases that fix the findings of the audit. It refuses wrong input that older
+versions accepted, and it lowers the cost of appends, scans and maintenance.
+
+### Changed behaviour
+- **`append_files()` refuses files that would be counted wrongly (#118).** It raises `ValueError` for a
+  file that the table or the transaction already holds, and for a file of a partitioned table that
+  lacks a partition value. Pass `None` under the name of the field if the value is null. Row count
+  and size now come from the file. If your count differs, a warning says so. To find a file that the
+  table already holds, the first `append_files()` commit of an open table reads all its manifests.
+  Later commits read only the new ones.
+- **Storage that has disappeared is an error (#124).** An open table whose directory was removed or
+  unmounted used to return no rows. Reads and writes now raise `FileNotFoundError`, and so does
+  `Table.refresh()`.
+- **Local paths are made absolute when a table is opened (#124).** `Table.table_path` holds the
+  absolute path, and a later `os.chdir()` does not move the table.
+- **A lock file that cannot be opened raises `PermissionError` at once (#126).** Before, the caller
+  waited 30 seconds and got a timeout.
+
+### Fixed
+- **Reads waited while another thread waited for the table lock (#120).** A scan next to a waiting
+  writer took 3 seconds. Reads of a `Table` no longer wait for its commits.
+- **A writer could lose the race for a commit again and again (#121).** With 16 writers, the slowest
+  append took 42 seconds. After three lost attempts a transaction now holds the table lock until it
+  has committed. Waiting for the lock no longer makes an append fail, unless 5 minutes have passed.
+  The wait is now shared. With 16 writers the slowest append took 1.3 to 3.2 seconds instead of 14 to
+  24, and the median rose from about 0.05 seconds to between 0.5 and 1.1. All 400 appends together
+  took 15 to 36 seconds, against 18 to 31 before. Each range is from five runs on a shared CI server.
+  On S3 we saw no clear gain. With 8 writers on OVH Object Storage the slowest append took 12 to 24
+  seconds from a server in London, against 12 to 26 before.
+- **Long strings were copied into the manifests (#122).** 52 kB of data made 16 MB of metadata.
+  Manifests now hold at most 16 characters of each bound, which is the default of Iceberg.
+- **Every 64th append rewrote the manifest entries of all files (#123).** That took 7.8 seconds at
+  100,000 files. Automatic compaction now leaves manifests of 8 MiB and more as they are.
+  It merges only neighbours, which keeps the order of the rows. `compact_manifests()` still rewrites
+  all of them.
+- **Each table had its own S3 client (#125).** 40 open tables took 438 MB. Tables with the same
+  endpoint, region and explicit credentials now share one client.
+- **`scan_batches()` read partitions that the filter excludes (#126).** The rows were right.
+- **`parallel=True` read with one thread (#126).** It now uses the CPUs that the process may use.
+- **An append synced its protection markers to disk (#126).** They have no use after a power failure,
+  so this is skipped now.
+- **`rewrite_data_files()` could need many times the size of its input files in memory (#126).** It now
+  merges at most 1 GiB of decoded data at a time.
+- **`Table.sql()` held its result in memory twice (#126).** It now takes the result from DuckDB without
+  the extra copy.
+- **An append failed when a partition value was too long for a directory name (#126).** Such names are
+  now cut and end in a hash. The value in the metadata is complete.
+- **The documentation site showed version 0.1.5 (#127).** Its builds failed because they used Python
+  3.9, which datashard does not support any more.
+- **The source package on PyPI did not contain `CHANGELOG.md` (#127).**
+
+### Verified
+- 1,043 tests pass on Python 3.10 to 3.14, and with pyarrow 24.0.0, 26.0.1 and the newest version.
+- DuckDB and pyiceberg answered 78 filters on a text column with shortened bounds, and every answer was
+  right. With bounds that were wrong on purpose, both missed rows.
+- 16 processes made 400 appends to one table on local storage. All rows are there, and the slowest
+  append took 1.9 seconds.
+- Writers, collectors and readers were killed 113 times at random, on a filesystem with and one without
+  hard links. All 1,339 confirmed appends are there, while 1,587 files were collected.
+- Clients of this release shared a table with clients of 0.11.3, and another one with clients of 0.12.0,
+  while this release collected garbage. Both versions read all 200 confirmed rows each time, on local
+  storage and on a simulated S3 server.
+- On OVH Object Storage, 8 processes made 40 appends in each of six runs, and 4 processes made 20. All
+  rows are there. A collection there deleted the 1,106 data files that nothing needed and kept the file
+  of an open transaction.
+- An interrupt at every third instruction of an append lost no row and stored none twice.
+- An independent reviewer read the code twice. The first review found seven faults, which are fixed here.
+  The second found none in the library.
+
+The numbers come from CI runs in which the library code was the same as in this release.
+
+Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. The runs on
+OVH Object Storage were short. S3 faults such as lost answers were only tested on moto, a simulated
+server.
+
+## [0.12.0] - 2027-01-02
 
 This release fixes the defects of the audit that sat in the commit, the garbage collection and the
 locks. Several of them could lose committed rows or leave a table unreadable.
@@ -111,14 +188,19 @@ and upgrade them together.
 - Four writers of 0.11.3 and four of this release appended to one table while this release collected
   garbage. Both versions read the 200 confirmed rows afterwards, on local storage (364 files and
   manifests deleted meanwhile) and on a simulated S3 server (309 deleted).
+- On OVH Object Storage, 4 processes made 20 appends and all 20 rows are readable. A collection there
+  deleted the 1,106 data files that nothing needed and kept the file of an open transaction, which
+  then committed. A lock in use was not taken over. The lock of a dead process went to four waiting
+  writers one after the other.
 - An independent reviewer read the commit code six times. Each review found cases that the one before
   had missed, most of them with a process that is suspended for more than an hour. The last one found
   none that occurs in normal operation.
 
 The numbers come from CI runs in which the library code was the same as in this release.
 
-Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. OVH Object
-Storage was not used for this release. The S3 tests ran against moto, a simulated server.
+Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. The test on
+OVH Object Storage took one minute and ran once. S3 faults such as lost answers were only tested on
+moto, a simulated server.
 
 ## [0.11.3] - 2027-01-01
 

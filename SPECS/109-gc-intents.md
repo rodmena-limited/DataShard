@@ -1,7 +1,7 @@
 # #109: [0.12.0] GC deletes a file that a transaction is about to commit
 
 - Ticket: issuedb #109
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
@@ -63,7 +63,7 @@
 - [x] REQ-07: `tests/test_gc_intents.py::test_a_transaction_open_for_25_hours_commits_if_its_file_is_there`; control `_with_the_old_marker_kept` loses a file
 - [x] REQ-08: `tests/test_gc_intents.py::test_the_next_collection_finishes_a_killed_one`; `tests/test_gc_intents.py::test_the_intent_of_a_running_collection_stays`; `tests/test_gc_intents.py::test_a_young_file_with_an_announced_name_is_kept`
 - [x] REQ-09: `tests/test_gc_intents.py::test_a_collection_that_was_suspended_after_its_last_look_deletes_nothing`; `tests/test_gc_intents.py::test_a_collection_that_is_suspended_between_two_deletes_stops`; on S3 `tests/test_s3_faults.py::test_no_delete_is_sent_after_the_deletion_window`
-- [x] REQ-10: `tests/test_gc_intents.py::test_an_orphan_is_deleted_and_the_intent_is_removed`; `probe_v0120_gc_announces_deletes.py` an-orphan-is-still-deleted
+- [x] REQ-10: `tests/test_gc_intents.py::test_an_orphan_is_deleted_and_the_intent_is_removed`; `probe_v0120_gc_announces_deletes.py` an-orphan-is-still-deleted; on OVH Object Storage (CI run 13530, the `src/` of the release) `probe_v0120_collection_and_lock_on_s3.py`: 1,106 unneeded data files deleted in two batches, no intent left, and an open transaction committed afterwards
 - [x] REQ-11: `tests/test_gc_intents.py::test_a_killed_collection_blocks_its_files_for_an_hour`; `tests/test_gc_intents.py::test_an_unreadable_intent_blocks_existing_files_until_it_expires`
 - [x] REQ-12: `tests/test_gc_intents.py::test_an_intent_stays_when_the_answer_to_a_delete_is_unknown`; on S3 `tests/test_s3_faults.py::test_an_intent_stays_when_s3_does_not_answer_the_deletes`
 - [x] REQ-13: `tests/test_s3_faults.py::test_an_intent_stays_when_a_delete_had_to_be_repeated` with an answer, with HTTP 503 and with a lost answer; `tests/test_gc_intents.py::test_an_intent_stays_when_a_delete_was_sent_twice`

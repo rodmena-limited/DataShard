@@ -92,7 +92,7 @@ def test_a_second_interrupt_while_the_first_is_handled_keeps_the_rows(table, mon
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(28, "No space left on device")])
 @pytest.mark.parametrize("method, matches", [
-    ("write_files", lambda items: any("snap-" in path for path, _content in items)),
+    ("write_markers", lambda items: any("snap-" in path for path, _content in items)),
     ("write_file", lambda p: "-m0.avro" in p),
     ("write_file", lambda p: "snap-" in p),
     ("create_exclusive", lambda p: True),
@@ -127,6 +127,7 @@ def test_a_lock_timeout_is_reported_as_not_committed(table, monkeypatch):
     holder = load_table(table.table_path).metadata_manager.lock_provider
     holder.acquire()
     table.metadata_manager.lock_provider.lock.timeout = 0.05
+    monkeypatch.setattr("datashard.transaction.COMMIT_TIMEOUT_SECONDS", 0.5)
     try:
         with pytest.raises(LockTimeoutError) as caught:
             table.append_records([{"id": 2}])

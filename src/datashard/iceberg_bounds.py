@@ -20,6 +20,10 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _EPOCH_NAIVE = datetime(1970, 1, 1)
 _MICRO = timedelta(microseconds=1)
 
+# Iceberg's default metrics mode, truncate(16): characters of a string, bytes of a binary.
+TRUNCATED_LENGTH = 16
+_LAST_CODE_POINT = 0x10FFFF
+
 
 def _micros_since_epoch(value: datetime) -> int:
     if value.tzinfo is None:
@@ -52,6 +56,41 @@ def _unscaled(dec: Decimal, scale: int) -> Optional[int]:
         return None  # more fractional digits than the type holds: rounding, so no bound
     unscaled = int("".join(map(str, digits))) * (10 ** shift)
     return -unscaled if sign else unscaled
+
+
+def shortened_lower_bound(value: Any, iceberg_type: Any) -> Any:
+    """`value`, or its beginning if it is a long string or binary (#122). The beginning sorts
+    before the value, so it is a lower bound too."""
+    if iceberg_type == "string" and isinstance(value, str):
+        return value[:TRUNCATED_LENGTH]
+    if iceberg_type == "binary" and isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value[:TRUNCATED_LENGTH])
+    return value
+
+
+def shortened_upper_bound(value: Any, iceberg_type: Any) -> Any:
+    """`value`, or a short value that sorts after everything that starts as `value` does (#122).
+    None if there is no such value."""
+    start = shortened_lower_bound(value, iceberg_type)
+    if iceberg_type not in ("string", "binary") or start is value or len(start) == len(value):
+        return value
+    while start:
+        raised = _next_character(start[-1]) if isinstance(start, str) else _next_byte(start[-1])
+        start = start[:-1]
+        if raised is not None:
+            return start + raised
+    return None
+
+
+def _next_character(character: str) -> Optional[str]:
+    code = ord(character) + 1
+    if 0xD800 <= code <= 0xDFFF:
+        code = 0xE000  # surrogates have no UTF-8 encoding
+    return chr(code) if code <= _LAST_CODE_POINT else None
+
+
+def _next_byte(value: int) -> Optional[bytes]:
+    return bytes([value + 1]) if value < 0xFF else None
 
 
 def encode_bound(value: Any, iceberg_type: Any) -> Optional[bytes]:

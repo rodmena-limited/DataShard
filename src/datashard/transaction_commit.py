@@ -17,6 +17,7 @@ from .snapshot_manager import (
     commit_order,
     repoint_parents_to_surviving_ancestors,
 )
+from .transaction_plan import groups_to_merge
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,11 @@ logger = get_logger(__name__)
 # grow with the number of commits ever made (#68).
 MANIFEST_COMPACTION_THRESHOLD_PROPERTY = "datashard.manifest.compaction-threshold"
 DEFAULT_MANIFEST_COMPACTION_THRESHOLD = 64
-
+# An attempt that holds the table lock compacts only at this multiple of the threshold.
+LOCKED_COMPACTION_FACTOR = 4
+# Automatic compaction leaves larger manifests alone. Iceberg's commit.manifest.target-size-bytes
+# has the same default.
+SMALL_MANIFEST_BYTES = 8 * 1024 * 1024
 
 
 class _CommitOpsMixin:
@@ -41,6 +46,8 @@ class _CommitOpsMixin:
         def _register_inflight(self, file_path: str) -> None: ...
 
         def _register_inflight_many(self, file_paths: Iterable[str]) -> None: ...
+
+        def _refuse_files_of_the_table(self, manifests: List[ManifestFile], base_metadata: TableMetadata) -> None: ...
 
     def _commit_file_ops(
         self,
@@ -133,20 +140,27 @@ class _CommitOpsMixin:
                 )
         else:
             final_manifests = list(existing_manifests)
+        self._refuse_files_of_the_table(final_manifests, base_metadata)
 
-        # 2b. Manifest compaction (#68). When the active set reaches the threshold
-        # - or on an explicit compact_manifests() - the small manifests are
-        # rewritten into one; entries keep their original snapshot and sequence
+        # 2b. Manifest compaction (#68). Small manifests that are neighbours are rewritten
+        # into one, which keeps the order of the rows, once the list gets as much shorter as
+        # the threshold asks for (#123). An explicit compact_manifests() rewrites all
+        # manifests into one. Entries keep their original snapshot and sequence
         # numbers (status EXISTING), so history is not falsified. The superseded
-        # manifests become unreachable and GC reclaims them.
+        # manifests become unreachable and GC reclaims them. With the table lock held,
+        # all other writers wait, so the threshold is higher.
         threshold = self._compaction_threshold(base_metadata)
-        if compact or (threshold and len(final_manifests) >= threshold):
-            if len(final_manifests) >= 2:
-                final_manifests = [
-                    self._compact_manifests(final_manifests, snapshot_id, sequence_number, base_metadata)
-                ]
-            elif compact and not append_files and not deleted_paths:
-                return False  # nothing to compact, nothing else to commit
+        if self._outcome.lock_held:
+            threshold *= LOCKED_COMPACTION_FACTOR
+        if compact and len(final_manifests) < 2 and not append_files and not deleted_paths:
+            return False  # nothing to compact, nothing else to commit
+        groups = [final_manifests] if compact else groups_to_merge(final_manifests, SMALL_MANIFEST_BYTES)
+        if compact or (threshold and len(final_manifests) - len(groups) >= threshold - 1):
+            final_manifests = [
+                group[0] if len(group) == 1
+                else self._compact_manifests(group, snapshot_id, sequence_number, base_metadata)
+                for group in groups if group
+            ]
 
         # 3. Process appends (create new manifest). Existence was checked when the
         # files were queued; a second HEAD per file here bought nothing (#67). The

@@ -11,6 +11,7 @@ refused at create time - an unsupported transform accepted and ignored would sil
 write a table whose layout contradicts its metadata.
 """
 
+import hashlib
 import re
 from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
@@ -276,6 +277,11 @@ def partition_key(
     )
 
 
+# Filesystems accept 255 bytes for a name. Longer values are cut and get a hash (#126).
+MAX_SEGMENT_BYTES = 200
+_CUT_ESCAPE_RE = re.compile(r"%[0-9A-F]?$")
+
+
 def path_segment(name: str, value: Any) -> str:
     """`name=value` for the data-file path. Cosmetic - readers use the manifests - but it
     is what makes a partitioned lake browsable, so it follows Hive/Iceberg convention."""
@@ -289,7 +295,12 @@ def path_segment(name: str, value: Any) -> str:
         text = bytes(value).hex()
     else:
         text = str(value)
-    return f"{name}={quote(text, safe='')}"
+    quoted = quote(text, safe="")
+    if len(name.encode("utf-8")) + 1 + len(quoted) <= MAX_SEGMENT_BYTES:
+        return f"{name}={quoted}"
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    room = max(MAX_SEGMENT_BYTES - len(name.encode("utf-8")) - 2 - len(digest), 0)
+    return f"{name}={_CUT_ESCAPE_RE.sub('', quoted[:room])}~{digest}"
 
 
 # ---------------------------------------------------------------- Avro plumbing

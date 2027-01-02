@@ -4,10 +4,9 @@ Append half of Transaction: schema resolution and the append_* / queue methods
 """
 
 import uuid
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, cast
 
-from .data_structures import DataFile, FileFormat, Schema, TableMetadata
+from .data_structures import DataFile, FileFormat, PartitionSpec, Schema, TableMetadata
 from .file_manager import FileManager
 from .logging_config import get_logger
 from .metadata_manager import MetadataManager
@@ -44,98 +43,22 @@ class _AppendMixin:
 
         def _register_inflight_many(self, file_paths: Iterable[str]) -> None: ...
 
-        def _claim_files(self, file_paths: Iterable[str]) -> None: ...
+        def _accept_caller_files(self, files: List[DataFile], schema: Optional[Schema]) -> List[DataFile]: ...
 
     def append_files(self, files: List[DataFile]) -> "Transaction":
         """Queue pre-built data files to append to the table.
 
-        Each file must exist AND (for parquet, on a table that has a persisted
-        schema) carry a schema identical to the table's - see
-        _validate_file_schema for why divergence is rejected here rather than
-        discovered at scan time.
-        """
-        return self._queue_files(files, validate_schema=True)
+        Each file must exist, must not be in the table yet, and must carry a value for each
+        partition field. A parquet file must have the schema of the table, and its row count
+        and size are read from the file. See caller_files.py.
 
-    def _queue_files(
-        self, files: List[DataFile], validate_schema: bool, trusted: bool = False
-    ) -> "Transaction":
-        """Shared tail of append_files / append_data / append_pandas.
-
-        `trusted` files were written by this transaction a moment ago: their
-        existence and schema are known, so the HEAD and footer reads are skipped
-        (#67). Caller-provided files get both checks.
+        To find a file that is in the table already, the commit reads the manifests of the
+        current snapshot.
         """
         self._require_open()
-
-        # Validate that the files exist in the file system
-        # This is a critical check in production systems
-        table_schema = self._resolve_table_schema() if validate_schema else None
-        # Caller-provided files are unreachable until commit, exactly like the files
-        # append_data writes: protect them from GC for the transaction's lifetime (#57).
-        # They can also be old enough for a collection that is running now (#109).
-        if trusted:
-            self._register_inflight_many([data_file.file_path for data_file in files])
-        else:
-            files = [self._with_canonical_path(data_file) for data_file in files]
-            self._claim_files([data_file.file_path for data_file in files])
-        if table_schema is not None:
-            for data_file in files:
-                self._validate_file_schema(data_file, table_schema)
-
-        return self._queue({"type": "append_files", "files": files})
-
-    def _with_canonical_path(self, data_file: DataFile) -> DataFile:
-        """`data_file` under the one path its file is listed under (#102).
-
-        The collector matches manifest entries with a storage listing, so an entry spelled
-        'data//x.parquet' or reached through a symbolic link would look like an orphan.
-        """
-        relative = self.file_manager.to_relative(data_file.file_path)
-        canonical = self.file_manager.storage.path_resolver()(relative)
-        if canonical == data_file.file_path.replace("\\", "/").lstrip("/"):
-            return data_file
-        return replace(data_file, file_path="/" + canonical)
-
-    def _validate_file_schema(self, data_file: DataFile, table_schema: Schema) -> None:
-        """Reject a pre-built data file whose stored schema diverges from the table's.
-
-        pa.concat_tables requires identical schemas (field names, order, types
-        AND nullability), so a divergent file commits happily and then makes
-        every subsequent full scan fail - the file is accepted, the table is
-        bricked. append_data(records) already enforces this via
-        _validate_schema_against_table; this closes the same hole on the
-        file-level API (#49).
-
-        Only parquet files can be checked (the schema lives in the footer);
-        other formats are queued unchecked, as before.
-        """
-        fmt = data_file.file_format
-        fmt_name = fmt.value if isinstance(fmt, FileFormat) else str(fmt)
-        if fmt_name.lower() != FileFormat.PARQUET.value:
-            return
-
-        import pyarrow.parquet as pq
-
-        dfm = self.file_manager.data_file_manager
-        expected = dfm.create_arrow_schema(table_schema)
-        try:
-            # Read through OUR backend, not pyarrow's S3 client (#54). Seekable,
-            # so this fetches the footer only — not the whole data file.
-            with dfm.open_parquet_source(data_file.file_path) as src:
-                actual = pq.ParquetFile(src).schema_arrow
-        except Exception as e:
-            raise ValueError(
-                f"Cannot read the parquet schema of '{data_file.file_path}': {e}. "
-                f"Refusing to append a file whose schema cannot be verified against the "
-                f"table schema - an unverifiable file can make every later scan fail."
-            ) from e
-
-        if not actual.equals(expected, check_metadata=False):
-            raise ValueError(
-                f"Data file '{data_file.file_path}' has a schema that does not match the "
-                f"table's persisted schema. Appending it would make table scans fail. "
-                f"Table schema: {expected}; file schema: {actual}"
-            )
+        return self._queue({
+            "type": "append_files", "files": self._accept_caller_files(files, self._resolve_table_schema())
+        })
 
     def append_pandas(
         self,
@@ -367,16 +290,17 @@ class _AppendMixin:
         directory = partition_path("data", partition_values or {})
         return f"{directory}/auto_{uuid.uuid4().hex[:16]}.parquet"
 
+    def _default_spec(self) -> Optional[PartitionSpec]:
+        metadata = self._base_metadata_cache or self.metadata_manager.refresh(probe=False)
+        if metadata is None:
+            return None
+        return next((p for p in metadata.partition_specs if p.spec_id == metadata.default_spec_id), None)
+
     def _partition_fields(self, schema: Schema) -> Any:
         """[(partition field, source type)] for the table's spec, or [] if unpartitioned."""
         from .partitioning import spec_field_types
 
-        metadata = self._base_metadata_cache or self.metadata_manager.refresh(probe=False)
-        if metadata is None:
-            return []
-        spec = next(
-            (p for p in metadata.partition_specs if p.spec_id == metadata.default_spec_id), None
-        )
+        spec = self._default_spec()
         if spec is None or not spec.fields:
             return []
         from .partition_validation import validate_spec
@@ -443,6 +367,7 @@ class _AppendMixin:
             upper_bounds=data_file.upper_bounds,
             checksum=data_file.checksum,
         )
-        # Written with the table's own schema a moment ago: no HEAD, no footer read.
-        return self._queue_files([updated_data_file], validate_schema=False, trusted=True)
+        # Written with the table's own schema a moment ago: no HEAD, no footer read (#67).
+        self._register_inflight_many([updated_data_file.file_path])
+        return self._queue({"type": "append_files", "files": [updated_data_file]})
 

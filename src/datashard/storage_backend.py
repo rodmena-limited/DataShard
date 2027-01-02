@@ -82,6 +82,11 @@ class StorageBackend(ABC):
         for path, content in items:
             self.write_file(path, content)
 
+    def write_markers(self, items: List[Tuple[str, bytes]]) -> None:
+        """Write files that have no use after a power failure, because the process that
+        needs them is gone then (#126)."""
+        self.write_files(items)
+
     @abstractmethod
     def read_json(self, path: str) -> Dict[str, Any]:
         """Read JSON file"""

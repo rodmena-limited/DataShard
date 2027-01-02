@@ -5,6 +5,9 @@ Tests ACID transactions, time travel, and metadata management
 
 import os
 import tempfile
+from dataclasses import replace
+
+import pytest
 
 from datashard import DataFile, FileFormat, create_table
 from datashard.data_structures import PartitionField, PartitionSpec, Schema
@@ -88,10 +91,18 @@ def test_transactions():
         assert len(snapshots) == 1, f"Expected 1 snapshot, but got {len(snapshots)}"
         print(f"✓ Transaction created {len(snapshots)} snapshot(s)")
 
-        # Test transaction rollback
-        with table.new_transaction() as tx:
-            tx.append_files(data_files)
-            # Don't commit, let it exit without committing (should rollback)
+        with pytest.raises(ValueError, match="in the table already"):
+            with table.new_transaction() as tx:
+                tx.append_files(data_files)
+        assert len(table.snapshots()) == 1
+
+        with open(os.path.join(table_path, "data", "batch3.parquet"), "wb") as f:
+            f.write(b"dummy parquet content for batch 3")
+        with pytest.raises(RuntimeError, match="stop"):
+            with table.new_transaction() as tx:
+                tx.append_files([replace(data_files[0], file_path="/data/batch3.parquet")])
+                raise RuntimeError("stop")
+        assert len(table.snapshots()) == 1
         print("✓ Transaction rollback test passed")
 
         print("ACID transaction test passed!\n")

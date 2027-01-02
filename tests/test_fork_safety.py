@@ -57,7 +57,7 @@ def test_a_child_can_use_a_table_that_another_thread_was_using(table):
     held, go_on = threading.Event(), threading.Event()
 
     def hold():
-        with table.metadata_manager._lock, table.transaction_manager._lock:
+        with table.metadata_manager._lock, table.metadata_manager._commit_lock, table.transaction_manager._lock:
             held.set()
             go_on.wait(60)
 

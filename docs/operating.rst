@@ -92,6 +92,10 @@ manifest compaction into the *same* commit, so the manifest chain collapses too.
 returns how many snapshots were **removed from the metadata**; it deletes no files and
 frees no bytes.
 
+Appends also merge manifests, but only neighbouring ones below 8 MiB. That keeps the rows in
+order. If large and small commits alternate on a table, its manifest list grows until the next
+``expire_snapshots()`` or ``compact_manifests()``.
+
 :meth:`~datashard.Table.garbage_collect` is what frees bytes. Two things about it
 surprise people:
 
@@ -277,6 +281,10 @@ storage and older snapshots keep naming them. After those snapshots expire,
 ``partition={"sym": "BTC-USD"}`` rewrites one partition,
 ``min_input_files`` leaves a partition alone until it has that many small files, and
 ``dry_run=True`` reports the plan without committing.
+
+A rewrite merges at most 1 GiB of decoded data at a time and needs memory for that, for one more
+file and for the output. Files of which two do not fit into 1 GiB are left alone. The dry run
+does not read the files and lists them too.
 
 Filters, and what pruning does and does not do
 ----------------------------------------------

@@ -340,13 +340,13 @@ def test_one_commit_registers_its_markers_in_one_batch(tmp_path):
         {"id": 2, "name": "n", "type": "long"}])
     t = create_table(str(tmp_path / "t"), schema=schema, partition_spec=spec((1, "h", "identity")))
     batches = []
-    real = t.storage.write_files
+    real = t.storage.write_markers
 
     def counting(items):
         batches.append(len(items))
         return real(items)
 
-    t.storage.write_files = counting
+    t.storage.write_markers = counting
     t.append_records([{"h": i, "n": i} for i in range(120)], schema)
     assert len(t._get_all_data_files()) == 120
     marker_batches = [n for n in batches if n >= 100]

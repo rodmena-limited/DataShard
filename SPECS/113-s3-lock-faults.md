@@ -1,7 +1,7 @@
 # #113: [0.12.0] One lost or failed S3 answer blocks the lock or poisons the process
 
 - Ticket: issuedb #113
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
@@ -36,8 +36,8 @@ Solution domain: lease-based distributed locks; concept: unique owner id per acq
 - [x] REQ-04: `tests/test_s3_lock_faults.py::test_a_permanent_error_while_the_lock_is_taken_is_raised_at_once`
 - [x] REQ-05: `tests/test_s3_faults.py::test_a_probe_that_meets_an_outage_raises_and_is_asked_again` with the outage at each of the three PUTs
 - [x] REQ-06: `tests/test_s3_lock_faults.py::test_a_fast_clock_does_not_take_over_a_live_lock`; probe a-fast-clock: server clock one hour behind, lock kept (0.11.3: taken)
-- [x] REQ-07: `tests/test_s3_lock_faults.py::test_each_renewal_changes_the_lock_object`
-- [x] REQ-08: `tests/test_s3_lock_faults.py::test_an_abandoned_lock_is_taken_over_after_the_lease`
+- [x] REQ-07: `tests/test_s3_lock_faults.py::test_each_renewal_changes_the_lock_object`; on OVH Object Storage (CI run 13530) a renewal changed the ETag, with the encryption of the bucket switched on
+- [x] REQ-08: `tests/test_s3_lock_faults.py::test_an_abandoned_lock_is_taken_over_after_the_lease`; on OVH Object Storage (CI run 13530) 4 of 4 waiting writers got the lock of a dead process, at most one at a time, the first after 4.1 s with a lease of 3 s
 - [x] REQ-09: `tests/test_s3_lock_faults.py::test_a_lock_that_could_not_be_released_costs_no_lease`
 - [x] REQ-10: `tests/test_s3_lock_faults.py::test_a_lock_of_unknown_age_is_not_taken_over`
 - [x] REQ-11: `tests/test_s3_lock_faults.py::test_a_polling_lock_that_cannot_be_read_back_costs_no_lease` with 1, 2 and 4 failed reads; `tests/test_s3_lock_faults.py::test_a_lagging_hint_does_not_block_a_polling_lock`

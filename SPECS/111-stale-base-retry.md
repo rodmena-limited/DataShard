@@ -1,7 +1,7 @@
 # #111: [0.12.0] A long transaction fails when its base snapshot expires
 
 - Ticket: issuedb #111
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

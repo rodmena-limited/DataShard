@@ -9,7 +9,7 @@ actor that waits calls `yield_turn` and lets the others run.
 import threading
 
 OPERATIONS = (
-    "read_file", "read_file_with_etag", "write_file", "write_control_file", "write_files", "exists",
+    "read_file", "read_file_with_etag", "write_file", "write_control_file", "write_markers", "exists",
     "has_content", "missing_files", "list_files", "list_files_with_mtime", "delete_file", "delete_files",
     "create_exclusive",
 )
