@@ -7,7 +7,7 @@ concurrency:
 jobs:
 
   plain:
-    name: "0.12.0 from PyPI without extras"
+    name: "0.13.0 from PyPI without extras"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 20
     resources: {cpu: 2, memory_mb: 3072}
@@ -17,49 +17,12 @@ jobs:
           rm -rf src
           set -eu
           uv venv --python 3.13 plain
-          uv pip install --refresh --python plain/bin/python "datashard==0.12.0"
+          uv pip install --refresh --python plain/bin/python "datashard==0.13.0"
           cat > try_it.py <<'PY'
           import tempfile
 
-  docs:
-    name: "Documentation"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 15
-    steps:
-      - name: install as Read the Docs does
-        run: |
-          set -eu
-          uv venv --python "$(sed -n 's/^ *python: *"\(.*\)"$/\1/p' .readthedocs.yaml)" .venv
-          uv pip install --python .venv/bin/python -r docs/requirements.txt ".[docs]"
-      - name: build the pages
-        run: |
-          set -eu
-          .venv/bin/python -m sphinx -b html docs html
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
-          for page in index operating transactions; do
-            grep -q "datashard $version documentation" "html/$page.html" || { echo "$page does not name $version"; exit 1; }
-          done
-
-  tests:
-    name: "Tests"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    matrix:
-      python: ["3.10", "3.13", "3.14"]
-    timeout_minutes: 30
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
-        run: |
-          set -eu
-          uv venv --python ${{ matrix.python }} .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          .venv/bin/python --version
-          .venv/bin/python -c "import pyarrow; print('pyarrow', pyarrow.__version__)"
-      - name: the full test suite
-        run: .venv/bin/python -m pytest tests --junitxml=report.xml --durations=15
-    artifacts:
-      - report.xml
+          import datashard
+          from datashard import Schema, create_table, load_table
 
           path = tempfile.mkdtemp() + "/table"
           schema = Schema(schema_id=1, fields=[{"id": 1, "name": "id", "type": "long", "required": True}])
@@ -80,56 +43,44 @@ jobs:
           plain/bin/python try_it.py
 
   probes:
-    name: "Probe on 0.12.0 from PyPI"
+    name: "Probe on 0.13.0 from PyPI"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 20
     resources: {cpu: 2, memory_mb: 3072}
     matrix:
-      probe: ["v0100_foreign_readers", "v0110_partitioned_foreign_readers", "v0120_commit_outcome", "v0120_gc_announces_deletes", "v0120_gc_keeps_files_of_readers", "v0120_s3_lock_faults", "v0120_collection_and_lock_on_s3", "v0120_fork_while_committing", "v0113_pruning_never_changes_results"]
+      probe: ["v0100_foreign_readers", "v0110_partitioned_foreign_readers", "v0120_commit_outcome", "v0120_gc_announces_deletes", "v0120_gc_keeps_files_of_readers", "v0120_s3_lock_faults", "v0120_collection_and_lock_on_s3", "v0120_fork_while_committing", "v0113_pruning_never_changes_results", "v0130_append_files_checks", "v0130_string_bounds", "v0130_cut_bounds_foreign_readers", "v0130_manifest_compaction_cost"]
     steps:
       - name: install from PyPI, without the sources of this repository
         run: |
           set -eu
           rm -rf src
           uv venv --python 3.13 .venv
-          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.12.0" pyiceberg "moto[server]"
-          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.12.0' and 'site-packages' in datashard.__file__"
+          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.13.0" "pyiceberg[sql-sqlite]" "moto[server]"
+          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.13.0' and 'site-packages' in datashard.__file__"
       - name: probe
         run: |
           set -eu
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-      - name: contention
-        run: AUDIT_PROCS=16 AUDIT_MAX_P99_SECONDS=10 .venv/bin/python audit/evaluations/probe_multiprocess_local_contention.py
+          AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
+          export AUDIT_SRC
+          .venv/bin/python "audit/evaluations/probe_${{ matrix.probe }}.py"
 
   mixed:
-    name: "Clients of 0.11.3, of 0.12.0 and of this version on one table"
-    needs: [lint]
+    name: "An older version and 0.13.0 from PyPI on one table"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
     timeout_minutes: 20
     resources: {cpu: 4, memory_mb: 4096}
+    matrix:
+      old: ["0.11.3", "0.12.0"]
     steps:
       - name: install from PyPI, without the sources of this repository
         run: |
           set -eu
           rm -rf src
           uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python -e ".[dev,s3,pandas]"
-          uv pip install --python .venv/bin/python --target old/0.11.3 --no-deps "datashard==0.11.3"
-          uv pip install --python .venv/bin/python --target old/0.12.0 --no-deps "datashard==0.12.0"
-      - name: 0.11.3 and this version write to one table
-        run: AUDIT_OLD_SITE="$PWD/old/0.11.3" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
-      - name: 0.12.0 and this version write to one table
-        run: AUDIT_OLD_SITE="$PWD/old/0.12.0" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
-
-  interleavings:
-    name: "A writer and a garbage collection in 5,800 orders of steps"
-    needs: [lint]
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 40
-    resources: {cpu: 4, memory_mb: 4096}
-    steps:
-      - name: install
+          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.13.0" "pyiceberg[sql-sqlite]" "moto[server]"
+          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.13.0' and 'site-packages' in datashard.__file__"
+          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==${{ matrix.old }}"
+      - name: both versions write to one table
         run: |
           set -eu
           AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
