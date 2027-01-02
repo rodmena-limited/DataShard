@@ -1,7 +1,7 @@
 # #127: The documentation site does not build
 
 - Ticket: issuedb #127
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
@@ -19,8 +19,8 @@ Solution domain: build configuration; concept: the same build command in CI and 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
+- [x] REQ-01: Read the Docs build 37142620 of `e809a98` on `main` ended with success on Python 3.13; all earlier builds since 0.7.0 had failed. The pages `index`, `operating` and `s3_storage` of `latest` and `stable`, fetched on 2027-01-02, name 0.13.0
+- [x] REQ-02: CI pipeline 13550 (`0dc717e`) ran the steps of the job with a planted fault. With Python 3.9 in `.readthedocs.yaml` nothing was installed and the job failed; without a fault the job passed
+- [x] REQ-03: CI pipeline 13550: with a wrong release in `docs/conf.py` the job ended with "index does not name 0.13.0", and without `docs/operating.rst` with "operating does not name 0.13.0". The job "Documentation" passed on `cbc0253` and `e809a98`
+- [x] REQ-04: `datashard-0.13.0.tar.gz`, downloaded from PyPI (sha256 `2aa8cba6...`), lists `datashard-0.13.0/CHANGELOG.md`
+- [x] REQ-05: the PyPI JSON of 0.13.0 has the project URL `Changelog`, and the linked page answers 200

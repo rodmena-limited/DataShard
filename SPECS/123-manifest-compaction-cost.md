@@ -1,7 +1,7 @@
 # #123: [0.13.0] Automatic manifest compaction rewrites everything
 
 - Ticket: issuedb #123
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

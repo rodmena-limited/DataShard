@@ -1,7 +1,7 @@
 # #118: [0.13.0] `append_files` accepts duplicates, wrong row counts and missing partition values
 
 - Ticket: issuedb #118
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

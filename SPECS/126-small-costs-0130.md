@@ -1,7 +1,7 @@
 # #126: [0.13.0] Pruning in `scan_batches`, parallel scans, marker fsync and rewrite memory
 
 - Ticket: issuedb #126
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
