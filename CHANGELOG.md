@@ -53,6 +53,9 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
   the extra copy.
 - **An append failed when a partition value was too long for a directory name (#126).** Such names are
   now cut and end in a hash. The value in the metadata is complete.
+- **The documentation site showed version 0.1.5 (#127).** Its builds failed because they used Python
+  3.9, which datashard does not support any more.
+- **The source package on PyPI did not contain `CHANGELOG.md` (#127).**
 
 @@VERIFIED13@@
 
