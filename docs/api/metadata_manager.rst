@@ -7,7 +7,7 @@ Exceptions
 ----------
 
 ConcurrentModificationException
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. autoclass:: datashard.ConcurrentModificationException
    :members:

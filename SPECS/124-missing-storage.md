@@ -1,7 +1,7 @@
 # #124: [0.13.0] Storage that has vanished reads as an empty table
 
 - Ticket: issuedb #124
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

@@ -1,7 +1,7 @@
 # #125: [0.13.0] Each table builds its own S3 client
 
 - Ticket: issuedb #125
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

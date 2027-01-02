@@ -1,7 +1,7 @@
 # #121: [0.13.0] A writer can lose many commit races in a row
 
 - Ticket: issuedb #121
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

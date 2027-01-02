@@ -1,7 +1,7 @@
 # #122: [0.13.0] Long strings are copied whole into manifests
 
 - Ticket: issuedb #122
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

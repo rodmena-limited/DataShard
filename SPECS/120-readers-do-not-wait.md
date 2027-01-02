@@ -1,7 +1,7 @@
 # #120: [0.13.0] Reads wait behind a writer that waits for the table lock
 
 - Ticket: issuedb #120
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
