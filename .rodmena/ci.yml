@@ -6,83 +6,35 @@ concurrency:
 
 jobs:
 
-  plain:
-    name: "0.13.0 from PyPI without extras"
+  docs:
+    name: "The documentation job notices a fault"
     image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
-    resources: {cpu: 2, memory_mb: 3072}
-    steps:
-      - name: write, filter, verify, rewrite, expire and collect
-        run: |
-          rm -rf src
-          set -eu
-          uv venv --python 3.13 plain
-          uv pip install --refresh --python plain/bin/python "datashard==0.13.0"
-          cat > try_it.py <<'PY'
-          import tempfile
-
-          import datashard
-          from datashard import Schema, create_table, load_table
-
-          path = tempfile.mkdtemp() + "/table"
-          schema = Schema(schema_id=1, fields=[{"id": 1, "name": "id", "type": "long", "required": True}])
-          table = create_table(path, schema)
-          for n in range(5):
-              table.append_records([{"id": n}])
-          assert sorted(r["id"] for r in load_table(path).scan(filter={"id": (">", 2)})) == [3, 4]
-          assert load_table(path).verify(deep=True)["ok"]
-          assert table.rewrite_data_files(min_input_files=2)["rewritten_files"] == 5
-          table.expire_snapshots(retain_last=1)
-          young = table.garbage_collect()
-          assert not any(young.values()), young
-          freed = table.garbage_collect(grace_period_ms=0, allow_short_grace=True)
-          assert freed["data_files"] == 5, freed
-          assert sorted(r["id"] for r in load_table(path).scan()) == [0, 1, 2, 3, 4]
-          print("datashard", datashard.__version__, "from", datashard.__file__, "freed", freed)
-          PY
-          plain/bin/python try_it.py
-
-  probes:
-    name: "Probe on 0.13.0 from PyPI"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
-    resources: {cpu: 2, memory_mb: 3072}
+    timeout_minutes: 10
     matrix:
-      probe: ["v0100_foreign_readers", "v0110_partitioned_foreign_readers", "v0120_commit_outcome", "v0120_gc_announces_deletes", "v0120_gc_keeps_files_of_readers", "v0120_s3_lock_faults", "v0120_collection_and_lock_on_s3", "v0120_fork_while_committing", "v0113_pruning_never_changes_results", "v0130_append_files_checks", "v0130_string_bounds", "v0130_cut_bounds_foreign_readers", "v0130_manifest_compaction_cost"]
+      fault: ["none", "python", "page", "version"]
     steps:
-      - name: install from PyPI, without the sources of this repository
+      - name: the steps of the job on main, with one fault
         run: |
           set -eu
-          rm -rf src
-          uv venv --python 3.13 .venv
-          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.13.0" "pyiceberg[sql-sqlite]" "moto[server]"
-          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.13.0' and 'site-packages' in datashard.__file__"
-      - name: probe
-        run: |
+          case "${{ matrix.fault }}" in
+            python) sed -i 's/python: "3.13"/python: "3.9"/' .readthedocs.yaml ;;
+            page) rm docs/operating.rst ;;
+            version) sed -i 's/^release = .*/release = "0.1.5"/; s/^    release = .*/    release = "0.1.5"/' docs/conf.py ;;
+          esac
+          cat > install.sh <<'SH'
           set -eu
-          AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
-          export AUDIT_SRC
-          .venv/bin/python "audit/evaluations/probe_${{ matrix.probe }}.py"
-
-  mixed:
-    name: "An older version and 0.13.0 from PyPI on one table"
-    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
-    timeout_minutes: 20
-    resources: {cpu: 4, memory_mb: 4096}
-    matrix:
-      old: ["0.11.3", "0.12.0"]
-    steps:
-      - name: install from PyPI, without the sources of this repository
-        run: |
+          uv venv --python "$(sed -n 's/^ *python: *"\(.*\)"$/\1/p' .readthedocs.yaml)" .venv
+          uv pip install --python .venv/bin/python -r docs/requirements.txt ".[docs]"
+          SH
+          cat > build.sh <<'SH'
           set -eu
-          rm -rf src
-          uv venv --python 3.13 .venv
-          uv pip install --refresh --python .venv/bin/python "datashard[s3,pandas,duckdb]==0.13.0" "pyiceberg[sql-sqlite]" "moto[server]"
-          .venv/bin/python -c "import datashard, pyarrow; print(datashard.__version__, datashard.__file__, 'pyarrow', pyarrow.__version__); assert datashard.__version__ == '0.13.0' and 'site-packages' in datashard.__file__"
-          uv pip install --python .venv/bin/python --target old/site --no-deps "datashard==${{ matrix.old }}"
-      - name: both versions write to one table
-        run: |
-          set -eu
-          AUDIT_SRC="$(.venv/bin/python -c 'import datashard, os; print(os.path.dirname(os.path.dirname(datashard.__file__)))')"
-          export AUDIT_SRC
-          AUDIT_OLD_SITE="$PWD/old/site" .venv/bin/python audit/evaluations/probe_v0120_old_and_new_clients_on_one_table.py
+          .venv/bin/python -m sphinx -b html docs html
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          for page in index operating transactions; do
+            grep -q "datashard $version documentation" "html/$page.html" || { echo "$page does not name $version"; exit 1; }
+          done
+          SH
+          result=passed
+          sh install.sh && sh build.sh || result=failed
+          echo "fault ${{ matrix.fault }}: the job $result"
+          if [ "${{ matrix.fault }}" = none ]; then [ "$result" = passed ]; else [ "$result" = failed ]; fi
