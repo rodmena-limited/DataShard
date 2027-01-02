@@ -5,7 +5,7 @@ All notable changes to DataShard will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.13.0] - unreleased
+## [0.13.0] - 2027-01-02
 
 The last of three releases that fix the findings of the audit. It refuses wrong input that older
 versions accepted, and it lowers the cost of appends, scans and maintenance.
@@ -33,8 +33,9 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
   has committed. Waiting for the lock no longer makes an append fail, unless 5 minutes have passed.
   The wait is now shared. With 16 writers the slowest append took 1.3 to 3.2 seconds instead of 14 to
   24, and the median rose from about 0.05 seconds to between 0.5 and 1.1. All 400 appends together
-  took 15 to 36 seconds, against 18 to 31 before. Each range is from four or five runs on a shared CI
-  server.
+  took 15 to 36 seconds, against 18 to 31 before. Each range is from five runs on a shared CI server.
+  On S3 we saw no clear gain. With 8 writers on OVH Object Storage the slowest append took 12 to 24
+  seconds from a server in London, against 12 to 26 before.
 - **Long strings were copied into the manifests (#122).** 52 kB of data made 16 MB of metadata.
   Manifests now hold at most 16 characters of each bound, which is the default of Iceberg.
 - **Every 64th append rewrote the manifest entries of all files (#123).** That took 7.8 seconds at
@@ -57,7 +58,29 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
   3.9, which datashard does not support any more.
 - **The source package on PyPI did not contain `CHANGELOG.md` (#127).**
 
-@@VERIFIED13@@
+### Verified
+- 1,043 tests pass on Python 3.10 to 3.14, and with pyarrow 24.0.0, 26.0.1 and the newest version.
+- DuckDB and pyiceberg answered 78 filters on a text column with shortened bounds, and every answer was
+  right. With bounds that were wrong on purpose, both missed rows.
+- 16 processes made 400 appends to one table on local storage. All rows are there, and the slowest
+  append took 1.9 seconds.
+- Writers, collectors and readers were killed 113 times at random, on a filesystem with and one without
+  hard links. All 1,339 confirmed appends are there, while 1,587 files were collected.
+- Clients of this release shared a table with clients of 0.11.3, and another one with clients of 0.12.0,
+  while this release collected garbage. Both versions read all 200 confirmed rows each time, on local
+  storage and on a simulated S3 server.
+- On OVH Object Storage, 8 processes made 40 appends in each of six runs, and 4 processes made 20. All
+  rows are there. A collection there deleted the 1,106 data files that nothing needed and kept the file
+  of an open transaction.
+- An interrupt at every third instruction of an append lost no row and stored none twice.
+- An independent reviewer read the code twice. The first review found seven faults, which are fixed here.
+  The second found none in the library.
+
+The numbers come from CI runs in which the library code was the same as in this release.
+
+Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. The runs on
+OVH Object Storage were short. S3 faults such as lost answers were only tested on moto, a simulated
+server.
 
 ## [0.12.0] - 2027-01-02
 

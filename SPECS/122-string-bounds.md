@@ -1,7 +1,7 @@
 # #122: [0.13.0] Long strings are copied whole into manifests
 
 - Ticket: issuedb #122
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -20,10 +20,10 @@ Solution domain: column statistics; concept: Iceberg truncated metrics with an i
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
+- [x] REQ-01: `tests/test_string_bounds.py::test_bounds_of_a_string`; `tests/test_string_bounds.py::test_long_values_do_not_make_long_manifests`; `probe_v0130_string_bounds.py`
+- [x] REQ-02: `tests/test_string_bounds.py::test_bounds_of_a_binary`
+- [x] REQ-03: `tests/test_string_bounds.py::test_bounds_of_a_string`; `tests/test_string_bounds.py::test_bounds_of_a_binary`
+- [x] REQ-04: `tests/test_string_bounds.py::test_a_bound_that_cannot_be_shortened_is_left_out`
+- [x] REQ-05: `tests/test_string_bounds.py::test_other_bounds_are_stored_whole`
+- [x] REQ-06: `tests/test_string_bounds.py::test_filters_return_the_rows_that_python_finds`; `probe_v0130_string_bounds.py` filters return the same rows with and without pruning
+- [x] REQ-07: `probe_v0130_cut_bounds_foreign_readers.py`: 78 filters on 13 files, 0 wrong answers in DuckDB and in pyiceberg; the control with bounds that are only cut gives 17 wrong answers in each (CI run 13535)

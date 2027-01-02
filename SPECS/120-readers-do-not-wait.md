@@ -1,7 +1,7 @@
 # #120: [0.13.0] Reads wait behind a writer that waits for the table lock
 
 - Ticket: issuedb #120
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -19,8 +19,8 @@ Solution domain: lock granularity; concept: one lock for committers and a short 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
+- [x] REQ-01: `tests/test_readers_do_not_wait.py::test_a_reader_does_not_wait_for_a_writer_that_waits`; `tests/test_readers_do_not_wait.py::test_a_reader_does_not_wait_for_an_attempt_with_the_lock`; `tests/test_readers_do_not_wait.py::test_a_reader_repairs_the_hint_only_when_no_writer_has_the_lock`
+- [x] REQ-02: `tests/test_readers_do_not_wait.py::test_commits_of_several_threads_wait_for_each_other`
+- [x] REQ-03: `tests/test_readers_do_not_wait.py::test_the_known_version_does_not_move_back`
+- [x] REQ-04: `tests/test_fork_safety.py::test_a_child_can_use_a_table_that_another_thread_was_using`; `tests/test_fork_safety.py::test_forks_during_commits`
+- [x] REQ-05: `tests/test_readers_do_not_wait.py::test_a_reader_does_not_warn_between_the_two_writes_of_a_commit`

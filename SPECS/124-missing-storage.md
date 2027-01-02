@@ -1,7 +1,7 @@
 # #124: [0.13.0] Storage that has vanished reads as an empty table
 
 - Ticket: issuedb #124
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -22,10 +22,10 @@ Solution domain: fail-fast storage access; concept: an opened table exists, so i
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
+- [x] REQ-01: `tests/test_missing_storage.py::test_a_read_fails_while_the_volume_is_not_mounted` without the mount point; `tests/test_missing_storage.py::test_an_open_table_works_again_when_the_volume_is_back`
+- [x] REQ-02: `tests/test_missing_storage.py::test_a_read_fails_while_the_volume_is_not_mounted` with an empty mount point
+- [x] REQ-03: `tests/test_missing_storage.py::test_a_change_of_the_working_directory_does_not_move_an_open_table`
+- [x] REQ-04: `tests/test_missing_storage.py::test_a_path_without_a_table_is_reported_as_before`
+- [x] REQ-05: `tests/test_missing_storage.py::test_a_path_without_a_table_is_reported_as_before`
+- [x] REQ-06: `tests/test_missing_storage.py::test_a_path_through_a_symbolic_link_and_a_parent_is_the_one_of_the_kernel`
+- [x] REQ-07: `tests/test_missing_storage.py::test_an_absolute_path_works_when_the_working_directory_is_gone`

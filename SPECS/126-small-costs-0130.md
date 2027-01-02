@@ -1,7 +1,7 @@
 # #126: [0.13.0] Pruning in `scan_batches`, parallel scans, marker fsync and rewrite memory
 
 - Ticket: issuedb #126
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -28,13 +28,13 @@ Solution domain: cost of hot paths; concept: remove work that protects nothing, 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
-- [ ] REQ-10: not verified yet
+- [x] REQ-01: `tests/test_small_costs.py::test_scan_batches_opens_only_the_partitions_that_can_match`
+- [x] REQ-02: `tests/test_small_costs.py::test_a_parallel_scan_uses_the_cpus_of_the_process`
+- [x] REQ-03: `tests/test_small_costs.py::test_markers_are_not_synced_and_all_other_files_are`
+- [x] REQ-04: `tests/test_small_costs.py::test_a_marker_that_was_cut_off_does_not_stop_a_collection`
+- [x] REQ-05: `tests/test_small_costs.py::test_a_rewrite_limits_the_decoded_size_of_a_group`
+- [x] REQ-06: `tests/test_small_costs.py::test_a_lock_file_that_cannot_be_opened_fails_at_once`
+- [x] REQ-07: `tests/test_small_costs.py::test_short_partition_values_keep_their_names`; `tests/test_small_costs.py::test_long_partition_values_get_short_distinct_names`; `tests/test_small_costs.py::test_a_table_with_a_long_partition_value`
+- [x] REQ-08: `tests/test_small_costs.py::test_files_that_fit_with_no_other_one_are_left_alone`
+- [x] REQ-09: `tests/test_duckdb_bridge.py::test_sql_result_keeps_order_and_repeated_columns_without_a_second_copy`
+- [x] REQ-10: `tests/test_duckdb_bridge.py::test_a_statement_without_a_result_gives_an_empty_table`

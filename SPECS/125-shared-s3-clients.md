@@ -1,7 +1,7 @@
 # #125: [0.13.0] Each table builds its own S3 client
 
 - Ticket: issuedb #125
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -24,10 +24,10 @@ Solution domain: resource pooling; concept: a process-wide registry keyed by pid
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
+- [x] REQ-01: `tests/test_shared_s3_clients.py::test_tables_share_one_client`; `tests/test_shared_s3_clients.py::test_a_client_goes_away_with_its_last_table`; `tests/test_shared_s3_clients.py::test_a_guard_concerns_only_the_deletes_of_its_thread`
+- [x] REQ-02: `tests/test_shared_s3_clients.py::test_credentials_of_the_default_chain_are_not_shared`
+- [x] REQ-03: `tests/test_fork_safety.py::test_s3_clients_are_rebuilt_in_the_child`
+- [x] REQ-04: `tests/test_shared_s3_clients.py::test_a_table_uses_the_credentials_that_the_environment_holds_when_it_is_opened`; `tests/test_shared_s3_clients.py::test_other_settings_get_another_client`
+- [x] REQ-05: `tests/test_shared_s3_clients.py::test_threads_that_open_tables_together_use_one_client`
+- [x] REQ-06: `tests/test_shared_s3_clients.py::test_a_log_handler_can_open_a_table_while_a_client_is_created`; `tests/test_shared_s3_clients.py::test_a_signal_handler_can_open_a_table_while_a_client_is_created`; `tests/test_shared_s3_clients.py::test_a_client_that_takes_long_does_not_stop_other_tables`
+- [x] REQ-07: `tests/test_shared_s3_clients.py::test_a_guard_concerns_only_the_deletes_of_its_thread`

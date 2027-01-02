@@ -1,7 +1,7 @@
 # #123: [0.13.0] Automatic manifest compaction rewrites everything
 
 - Ticket: issuedb #123
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -20,9 +20,9 @@ Solution domain: log-structured merge; concept: size-tiered merging as in Iceber
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
+- [x] REQ-01: `tests/test_manifest_compaction_size.py::test_a_large_manifest_stays_when_small_ones_are_merged`; `probe_v0130_manifest_compaction_cost.py` with 40,000 files
+- [x] REQ-02: `tests/test_manifest_compaction_size.py::test_large_manifests_do_not_count_towards_the_threshold`
+- [x] REQ-03: `tests/test_manifest_compaction_size.py::test_an_explicit_compaction_rewrites_all_manifests`
+- [x] REQ-04: `tests/test_manifest_compaction_size.py::test_a_large_manifest_stays_when_small_ones_are_merged`; `tests/test_manifest_compaction_size.py::test_files_in_a_large_manifest_can_be_deleted`
+- [x] REQ-05: `tests/test_manifest_compaction_size.py::test_automatic_compaction_keeps_the_order_of_the_rows`
+- [x] REQ-06: `tests/test_manifest_compaction_size.py::test_automatic_compaction_keeps_the_order_of_the_rows`; `tests/test_manifest_compaction_size.py::test_a_large_manifest_stays_when_small_ones_are_merged`

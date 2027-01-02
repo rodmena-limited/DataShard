@@ -1,7 +1,7 @@
 # #121: [0.13.0] A writer can lose many commit races in a row
 
 - Ticket: issuedb #121
-- Status: open
+- Status: in-progress
 
 ## EARS SPEC
 
@@ -22,9 +22,9 @@ Solution domain: fairness in optimistic concurrency; concept: bounded optimism, 
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
+- [x] REQ-01: `tests/test_commit_starvation.py::test_an_append_wins_after_three_lost_attempts`; `tests/test_commit_starvation.py::test_a_rewrite_wins_after_three_lost_attempts`; `tests/test_commit_starvation.py::test_an_interrupt_in_an_attempt_with_the_lock_releases_it`
+- [x] REQ-02: `tests/test_commit_starvation.py::test_an_attempt_with_the_lock_compacts_manifests_later`
+- [x] REQ-03: `tests/test_commit_starvation.py::test_an_append_outlasts_a_lock_that_is_held_longer_than_its_timeout`
+- [x] REQ-04: `tests/test_commit_starvation.py::test_an_append_gives_up_when_the_lock_is_never_free`
+- [x] REQ-05: `tests/test_commit_starvation.py::test_the_attempt_with_the_lock_is_made_when_the_time_is_over`
+- [x] REQ-06: `probe_multiprocess_local_contention.py` with `AUDIT_PROCS=16`: 400 of 400 rows, 0 errors, slowest append 1.9 s, p50 528 ms, p99 1,818 ms (CI run 13535, london); 8 processes on OVH Object Storage: no clear gain over 0.12.0, see docs/s3_storage.rst

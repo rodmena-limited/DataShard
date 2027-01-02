@@ -28,12 +28,12 @@ Solution domain: validation at the trust boundary; concept: facts that the parqu
 
 ## VERIFICATION
 
-- [ ] REQ-01: not verified yet
-- [ ] REQ-02: not verified yet
-- [ ] REQ-03: not verified yet
-- [ ] REQ-04: not verified yet
-- [ ] REQ-05: not verified yet
-- [ ] REQ-06: not verified yet
-- [ ] REQ-07: not verified yet
-- [ ] REQ-08: not verified yet
-- [ ] REQ-09: not verified yet
+- [x] REQ-01: `tests/test_append_files_checks.py::test_a_path_given_twice_is_refused`: three spellings of the path, in one call and in two
+- [x] REQ-02: `tests/test_append_files_checks.py::test_a_file_that_is_in_the_table_is_refused`; `tests/test_append_files_checks.py::test_a_file_that_another_writer_adds_first_is_refused`
+- [x] REQ-03: `tests/test_append_files_checks.py::test_the_row_count_and_the_size_come_from_the_file`; `probe_v0130_append_files_checks.py` the-row-count-is-the-one-in-the-file
+- [x] REQ-04: `tests/test_append_files_checks.py::test_the_row_count_and_the_size_come_from_the_file`; `tests/test_append_files_checks.py::test_a_correct_row_count_is_taken_without_a_warning`
+- [x] REQ-05: `tests/test_append_files_checks.py::test_a_missing_partition_value_is_refused`
+- [x] REQ-06: `tests/test_append_files_checks.py::test_a_null_partition_value_is_accepted`
+- [x] REQ-07: `tests/test_append_files_checks.py::test_a_file_can_be_deleted_and_appended_in_one_transaction`
+- [x] REQ-08: `tests/test_append_files_checks.py::test_a_manifest_is_read_once_for_all_checks`; `tests/test_append_files_checks.py::test_only_manifests_of_the_newest_snapshot_are_remembered`; `tests/test_append_files_checks.py::test_an_equal_hash_is_not_taken_for_an_equal_path`
+- [x] REQ-09: `tests/test_append_files_checks.py::test_files_of_a_spec_that_datashard_does_not_create_are_accepted`
