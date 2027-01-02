@@ -41,7 +41,7 @@ jobs:
     timeout_minutes: 20
     resources: {cpu: 4, memory_mb: 4096}
     matrix:
-      probe: ["external_ovh_conditional_writes", "external_ovh_cas_commit_e2e", "external_ovh_cas_commit_e2e 8", "v0120_collection_and_lock_on_s3"]
+      probe: ["external_ovh_conditional_writes", "external_ovh_cas_commit_e2e", "external_ovh_cas_commit_e2e.8", "v0120_collection_and_lock_on_s3"]
     secrets:
       - DATASHARD_S3_ENDPOINT
       - DATASHARD_S3_BUCKET
@@ -60,5 +60,6 @@ jobs:
       - name: the probe on OVH
         run: |
           set -eu
-          set -- ${{ matrix.probe }}
-          AUDIT_ALLOW_EXTERNAL=1 AUDIT_PROCS="${2:-4}" .venv/bin/python "audit/evaluations/probe_$1.py"
+          name="${{ matrix.probe }}"
+          case "$name" in *.*) procs="${name#*.}" ;; *) procs=4 ;; esac
+          AUDIT_ALLOW_EXTERNAL=1 AUDIT_PROCS="$procs" .venv/bin/python "audit/evaluations/probe_${name%%.*}.py"
