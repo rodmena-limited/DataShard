@@ -46,7 +46,7 @@
 - [x] REQ-03: `tests/test_gc_grace.py::test_an_old_file_that_was_in_the_table_for_a_moment_is_kept`; `tests/test_gc_grace.py::test_a_snapshot_whose_commit_waited_is_kept`
 - [x] REQ-04: `tests/test_gc_grace.py::test_a_missing_or_damaged_file_of_an_old_version_does_not_stop_the_collection`; `tests/test_gc_grace.py::test_a_damaged_old_version_document_does_not_stop_the_collection`
 - [x] REQ-05: `tests/test_gc_grace.py::test_a_missing_manifest_of_the_current_version_stops_the_collection`
-- [x] REQ-06: `tests/test_gc_grace.py::test_the_files_are_deleted_after_the_grace_period`; `tests/test_gc_grace.py::test_a_shorter_grace_period_deletes_earlier`; probe the-space-is-freed-after-the-grace: 3 files collected
+- [x] REQ-06: `tests/test_gc_grace.py::test_the_files_are_deleted_after_the_grace_period`; `tests/test_gc_grace.py::test_a_shorter_grace_period_deletes_earlier`; probe the-space-is-freed-after-the-grace: 3 files collected; on OVH Object Storage (CI run 13530): a collection deleted nothing that was younger than the grace period, and 1,106 data files with a clock two hours later
 - [x] REQ-07: `tests/test_gc_grace.py::test_grace_zero_keeps_only_the_current_version`
 - [x] REQ-08: `tests/test_gc_grace.py::test_old_versions_go_from_the_lowest_upwards_and_stop_at_a_failure`
 - [x] REQ-09: `tests/test_gc_grace.py::test_a_collection_chooses_again_when_another_one_deleted_its_version`; `tests/test_gc_grace.py::test_a_collection_gives_up_when_its_version_is_deleted_every_time`

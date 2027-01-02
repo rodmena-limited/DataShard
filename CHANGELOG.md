@@ -56,7 +56,7 @@ versions accepted, and it lowers the cost of appends, scans and maintenance.
 
 @@VERIFIED13@@
 
-## [0.12.0] - 2027-01-01
+## [0.12.0] - 2027-01-02
 
 This release fixes the defects of the audit that sat in the commit, the garbage collection and the
 locks. Several of them could lose committed rows or leave a table unreadable.
@@ -162,14 +162,19 @@ and upgrade them together.
 - Four writers of 0.11.3 and four of this release appended to one table while this release collected
   garbage. Both versions read the 200 confirmed rows afterwards, on local storage (364 files and
   manifests deleted meanwhile) and on a simulated S3 server (309 deleted).
+- On OVH Object Storage, 4 processes made 20 appends and all 20 rows are readable. A collection there
+  deleted the 1,106 data files that nothing needed and kept the file of an open transaction, which
+  then committed. A lock in use was not taken over. The lock of a dead process went to four waiting
+  writers one after the other.
 - An independent reviewer read the commit code six times. Each review found cases that the one before
   had missed, most of them with a process that is suspended for more than an hour. The last one found
   none that occurs in normal operation.
 
 The numbers come from CI runs in which the library code was the same as in this release.
 
-Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. OVH Object
-Storage was not used for this release. The S3 tests ran against moto, a simulated server.
+Not tested: a real power failure, NFS, FreeBSD, Spark, Trino, and a run over several weeks. The test on
+OVH Object Storage took one minute and ran once. S3 faults such as lost answers were only tested on
+moto, a simulated server.
 
 ## [0.11.3] - 2027-01-01
 
