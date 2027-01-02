@@ -99,18 +99,60 @@ surprise people:
   table you just copied, restored or unpacked has fresh mtimes on every file, so
   nothing in it can be collected until the grace period has passed. That is the guard
   that stops a concurrent writer's in-flight files being deleted;
-* the default grace period is an hour, and anything under five minutes is refused
-  unless you pass ``allow_short_grace=True`` — safe only when no other writer exists.
+* a file is also kept when it left the table less than one grace period ago. The collection
+  that runs right after ``expire_snapshots()`` therefore frees little. The first collection
+  after the grace period frees the rest.
+
+The default grace period is an hour. A scan or a time-travel read that takes longer than the
+grace period can still lose its files, so set ``grace_period_ms`` above your longest read.
+Anything under five minutes is refused unless you pass ``allow_short_grace=True``, which is
+safe only when nobody else reads or writes the table. With ``grace_period_ms=0`` the files of
+expired snapshots are deleted at once.
 
 .. warning::
 
-   Before 0.12.0, ``garbage_collect()`` can delete files that a running reader still needs.
-   The grace period counts from the time a file was written. A file that is older than the
-   grace period can therefore be deleted as soon as the last snapshot that names it is
-   removed, and a scan that started earlier fails with a missing file. This applies after
-   ``expire_snapshots()`` and also when ``datashard.snapshot.retention-count`` drops a
-   snapshot. Run garbage collection when no long scan is in progress, or run the failed
-   scan again.
+   Before 0.12.0 the grace period counted only from the time a file was written. A file older
+   than that was deleted as soon as the last snapshot that named it was removed, and a scan
+   that had started earlier failed with a missing file.
+
+Garbage collection while others write
+-------------------------------------
+
+``garbage_collect()`` can run while other processes append, compact or scan. Writers leave a
+marker in ``metadata/inflight/`` for each file they have not committed yet, and the collector
+keeps those files. A marker that is older than 24 hours counts as abandoned.
+
+Before it deletes data files or manifests, the collector writes their paths to
+``metadata/gc-intents/`` and then checks the markers and the metadata again. A transaction that commits a file which already
+existed, for example through ``append_files()``, looks for such an announcement first. If its
+file is named there, the transaction waits up to 30 seconds and then raises
+:class:`~datashard.GarbageCollectionConflict` without committing. Write the file again under a
+new name, or check whether it still exists and repeat the append.
+
+A collector that is killed leaves its announcement behind. Writers ignore an announcement that
+is older than one hour, and the next ``garbage_collect()`` after that hour removes it. Until then
+the announced names cannot be appended. A collector stops deleting 10 minutes after it wrote an
+announcement and leaves the rest to the next run, because a suspended process must not delete
+files that have come into use meanwhile. On S3 the announcement also stays for an hour when a
+delete request had to be repeated, because the first request can still arrive.
+
+Three cases are not covered:
+
+* On local storage, a collector that is suspended for 50 minutes or more between two deletions can
+  delete one more file when it wakes up. Its rows are lost if a writer has committed that file
+  meanwhile. This can happen to a transaction that was open for more than 24 hours, and to a file
+  name that is used again with ``append_files()``. Commit within a day, and use a new name for each
+  file you pass to ``append_files()``.
+* Do not remove a table directory and create a new table in its place while maintenance runs.
+* datashard has not been tested on NFS, where a client can see an old directory listing for some
+  seconds.
+
+.. important::
+
+   A collector older than 0.12.0 does not write announcements. Upgrade the processes that run
+   ``garbage_collect()`` first, then the writers. On a filesystem without hard links, such as
+   exFAT, stop all of them and upgrade them together, because 0.11 writers publish a version in
+   another way there.
 
 A daily maintenance job is usually all a busy table needs:
 
@@ -231,8 +273,8 @@ Merging small files
 Files are merged **within a partition only** — an output file always carries exactly one
 partition value — and the result is a single ``replace`` snapshot. The input files stay on
 storage and older snapshots keep naming them. After those snapshots expire,
-``garbage_collect()`` deletes the files, and the warning above about running readers
-applies. ``partition={"sym": "BTC-USD"}`` rewrites one partition,
+``garbage_collect()`` deletes the files one grace period later.
+``partition={"sym": "BTC-USD"}`` rewrites one partition,
 ``min_input_files`` leaves a partition alone until it has that many small files, and
 ``dry_run=True`` reports the plan without committing.
 
@@ -261,6 +303,82 @@ need to partition a table just to make filters work.
    ``double`` column compared with a different kind of number. The data on disk is correct.
    Upgrade to 0.11.3 and repeat the query.
 
+When a commit raises
+--------------------
+
+An exception that is raised during a commit has the attribute ``commit_outcome``. It says
+whether the rows are in the table.
+
+* ``"committed"``: the rows are in the table. This happens when Ctrl-C arrives after the commit
+  point. Do not repeat the append.
+* ``"not_committed"``: the rows are not in the table and the files of the transaction were
+  removed. The append can be repeated.
+* ``"unknown"``: the storage did not say whether it stored the new version, or a disk error came
+  after the version was stored. It also happens when the process was suspended for hours during the
+  commit and the table does not show any more what became of it. The files are kept. Read the
+  table to see whether the rows arrived before you repeat the append.
+
+An interrupt can also arrive just outside the commit, and the exception then lacks the attribute.
+Treat that like ``"unknown"``.
+
+.. code-block:: python
+
+   try:
+       table.append_records(rows)
+   except Exception as e:
+       if getattr(e, "commit_outcome", "unknown") == "not_committed":
+           queue_again(rows)
+       else:
+           raise
+
+While ``commit()`` runs, every other call on the same transaction raises ``RuntimeError``. This
+includes a ``rollback()`` from a signal handler. Let the handler set a flag, and look at the flag
+after the commit.
+
+A writer that cannot get the table lock raises :class:`~datashard.LockTimeoutError`, which is a
+``TimeoutError``. Nothing was committed in that case.
+
+A damaged metadata version
+--------------------------
+
+A version file in ``metadata/`` can be damaged from outside, for example by a restore that stopped
+halfway. If it is the newest one, opening the table raises a ``ValueError`` that names the file.
+Restore that file from a backup.
+
+If you have no copy of it, the table can go back to the version before. The rows of the damaged
+version's commit are then no longer in the table.
+
+1. Stop the writers and ``garbage_collect()``.
+2. Move the damaged file out of ``metadata/``.
+3. Write the number of the version before it into ``metadata/version-hint.text``. If
+   ``v8.metadata.json`` was damaged, the content is ``7``.
+4. Run ``datashard verify <table>``. It checks the current snapshot only.
+5. Copy the data files of that commit from ``data/`` if you need their rows. The next step deletes
+   files that no snapshot names.
+6. Run ``garbage_collect()``. If it stops because a manifest list is missing, run
+   ``expire_snapshots(retain_last=1)`` and then ``garbage_collect()`` again. This happens when the
+   damaged version had expired snapshots.
+
+If step 4 reports missing files, the damaged version had also expired the snapshot before it, and a
+collection has deleted the files of that snapshot. Only a backup helps then.
+
+Processes that fork
+-------------------
+
+A process may fork while its threads use datashard, as ``multiprocessing`` and some web servers
+do. The child gets its own locks and its own S3 client, and it can use the ``Table`` objects it
+inherited. A transaction that was open at the moment of the fork belongs to the parent. The
+child cannot commit it, and its files stay when the child exits.
+
+Clocks
+------
+
+On S3, snapshot times and the age of a lock come from the clock of the S3 server. On local
+storage they come from the clock that dates the files, which on a shared filesystem is the clock
+of the file server. A table on the local disk of one host depends on the clock of that host. If a
+snapshot is dated more than five minutes in the future, the next one gets the current time and
+datashard logs a warning. Time travel by timestamp is only as exact as those clocks.
+
 File permissions
 ----------------
 
@@ -277,4 +395,6 @@ range reader over a file object (pyarrow's S3 client sends a header some provide
 reject). They are pinned against each other by tests, but **"it works on S3" and "it
 works locally" are separate claims**, and a report about one should say which it was.
 The same holds for the storage guarantees: the S3 commit point is a conditional PUT,
-the local one is a hard link.
+the local one is a hard link. On a filesystem without hard links, such as exFAT, datashard
+reserves the version with an empty file and then replaces that file with the complete one.
+An empty version file is not a committed version.

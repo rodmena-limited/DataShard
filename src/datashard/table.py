@@ -29,7 +29,8 @@ REQUESTED_PARTITION_FIELDS_PROPERTY = "datashard.requested-partition-fields"
 # Default snapshot age for Table.expire_snapshots() when no policy is given.
 DEFAULT_SNAPSHOT_MAX_AGE_MS = 5 * 24 * 3600 * 1000
 
-
+# How long create_table waits for the metadata of another process that creates the table.
+CREATION_WAIT_SECONDS = 5.0
 
 
 class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMixin):
@@ -103,7 +104,21 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
             self.created = True
         except TableExistsError:
             # A concurrent creator won the race - their metadata is authoritative.
+            self._wait_for_other_creator()
             logger.info(f"Table {self.table_path} was concurrently initialized; using existing metadata")
+
+    def _wait_for_other_creator(self) -> None:
+        """Return when the table that another process creates has metadata (#112)."""
+        from .metadata_manager import TableExistsError
+
+        deadline = time.monotonic() + CREATION_WAIT_SECONDS
+        while self.metadata_manager.refresh() is None:
+            if time.monotonic() >= deadline:
+                raise TableExistsError(
+                    f"Another process has started to create the table {self.table_path} and has not "
+                    f"finished. Try again in a minute. If that process was killed, the table is created then."
+                )
+            time.sleep(0.2)
 
     def _accepted_partition_spec(self, partition_spec: Optional[Any]) -> Any:
         """(spec to persist, names of fields that could not be applied).
@@ -251,7 +266,7 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
             not bytes freed).
         """
         if older_than_ms is None and retain_last is None:
-            older_than_ms = int(time.time() * 1000) - DEFAULT_SNAPSHOT_MAX_AGE_MS
+            older_than_ms = self.storage.now_ms() - DEFAULT_SNAPSHOT_MAX_AGE_MS
         before = len(self.snapshots())
         with self.new_transaction() as tx:
             tx.expire_snapshots(older_than_ms=older_than_ms, retain_last=retain_last)
@@ -279,7 +294,7 @@ class Table(_ScanMixin, _StreamMixin, _DuckDBMixin, _VerifyMixin, _CompactionMix
         """Rewrite the metadata so its recorded location is where the table lives
         NOW (after a move / bucket rename). datashard reads a moved table anyway;
         this makes foreign readers work without allow_moved_paths (#87)."""
-        from .migrate import relocate_table
+        from .relocate import relocate_table
 
         return relocate_table(self)
 

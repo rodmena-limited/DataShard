@@ -4,12 +4,19 @@ Commit half of Transaction: manifest building, compaction and metadata mutators
 """
 
 import uuid
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Set
 
+from .commit_outcome import CommitOutcome
 from .data_structures import DataFile, ManifestContent, ManifestFile, TableMetadata
+from .exceptions import ConcurrentModificationException
 from .file_manager import FileManager
 from .logging_config import get_logger
-from .snapshot_manager import SnapshotManager
+from .metadata_manager import MetadataManager
+from .snapshot_manager import (
+    SnapshotManager,
+    commit_order,
+    repoint_parents_to_surviving_ancestors,
+)
 
 logger = get_logger(__name__)
 
@@ -25,13 +32,15 @@ class _CommitOpsMixin:
     """Turns a transaction's queued file operations into manifests and a snapshot."""
 
     file_manager: FileManager
+    metadata_manager: MetadataManager
     snapshot_manager: SnapshotManager
+    _outcome: CommitOutcome
 
     if TYPE_CHECKING:  # provided by Transaction
 
         def _register_inflight(self, file_path: str) -> None: ...
 
-        def _register_inflight_many(self, file_paths: List[str]) -> None: ...
+        def _register_inflight_many(self, file_paths: Iterable[str]) -> None: ...
 
     def _commit_file_ops(
         self,
@@ -60,44 +69,7 @@ class _CommitOpsMixin:
         # commit: falling back to an empty manifest set would silently drop
         # every pre-existing file from the new snapshot (and GC would then
         # delete them permanently).
-        existing_manifests: List[ManifestFile] = []
-        if (
-            base_metadata.current_snapshot_id is not None
-            and base_metadata.current_snapshot_id != -1
-        ):
-            base_snapshot = None
-            for s in base_metadata.snapshots:
-                if s.snapshot_id == base_metadata.current_snapshot_id:
-                    base_snapshot = s
-                    break
-
-            if base_snapshot is None:
-                # Dangling current_snapshot_id: the metadata is inconsistent, so
-                # the base file set is UNKNOWN. Continuing with an empty base
-                # would write a snapshot that silently omits every pre-existing
-                # file (and GC would then delete them). Fail closed.
-                raise RuntimeError(
-                    f"Table metadata is inconsistent: current_snapshot_id "
-                    f"{base_metadata.current_snapshot_id} does not match any snapshot in "
-                    f"metadata.snapshots ({[s.snapshot_id for s in base_metadata.snapshots]}). "
-                    f"Aborting commit: proceeding would silently drop all prior table data "
-                    f"from the new snapshot."
-                )
-
-            path = base_snapshot.manifest_list
-            if path.startswith("/"):
-                path = path.lstrip("/")
-            exp_len, exp_sum = FileManager.snapshot_list_integrity(base_snapshot)
-            try:
-                existing_manifests = self.file_manager.read_manifest_list_file(
-                    path, expected_length=exp_len, expected_checksum=exp_sum
-                )
-            except Exception as e:
-                raise RuntimeError(
-                    f"Cannot read base snapshot manifest list "
-                    f"'{base_snapshot.manifest_list}'. Aborting commit: proceeding "
-                    f"would silently drop all prior table data from the new snapshot."
-                ) from e
+        existing_manifests = self._base_manifests(base_metadata)
 
         # 2. Process deletes (rewrite affected manifests). Paths are matched in
         # table-relative form on both sides, and every requested path must be
@@ -120,6 +92,7 @@ class _CommitOpsMixin:
                         expected_checksum=manifest.checksum,
                     )
                 except Exception as e:
+                    self._raise_if_base_was_removed(base_metadata, e)
                     # If we can't read a manifest, we can't safely filter it.
                     raise RuntimeError(
                         f"Failed to read manifest {manifest.manifest_path} during delete operation"
@@ -236,8 +209,59 @@ class _CommitOpsMixin:
             snapshot_id=snapshot_id,
             metadata_mutator=mutator,
             sequence_number=sequence_number,
+            outcome=self._outcome,
         )
         return True
+
+    def _base_manifests(self, base_metadata: TableMetadata) -> List[ManifestFile]:
+        """The manifests of the snapshot this commit builds on."""
+        current_id = base_metadata.current_snapshot_id
+        if current_id is None or current_id == -1:
+            return []
+        base_snapshot = next((s for s in base_metadata.snapshots if s.snapshot_id == current_id), None)
+        if base_snapshot is None:
+            # Dangling current_snapshot_id: the metadata is inconsistent, so
+            # the base file set is UNKNOWN. Continuing with an empty base
+            # would write a snapshot that silently omits every pre-existing
+            # file (and GC would then delete them). Fail closed.
+            raise RuntimeError(
+                f"Table metadata is inconsistent: current_snapshot_id "
+                f"{current_id} does not match any snapshot in "
+                f"metadata.snapshots ({[s.snapshot_id for s in base_metadata.snapshots]}). "
+                f"Aborting commit: proceeding would silently drop all prior table data "
+                f"from the new snapshot."
+            )
+        exp_len, exp_sum = FileManager.snapshot_list_integrity(base_snapshot)
+        try:
+            return self.file_manager.read_manifest_list_file(
+                base_snapshot.manifest_list.lstrip("/"), expected_length=exp_len, expected_checksum=exp_sum
+            )
+        except Exception as e:
+            self._raise_if_base_was_removed(base_metadata, e)
+            raise RuntimeError(
+                f"Cannot read base snapshot manifest list "
+                f"'{base_snapshot.manifest_list}'. Aborting commit: proceeding "
+                f"would silently drop all prior table data from the new snapshot."
+            ) from e
+
+    def _raise_if_base_was_removed(self, base_metadata: TableMetadata, error: Exception) -> None:
+        """Turn a missing base file into a conflict if the table has moved on (#111).
+
+        Another writer expired the base snapshot and garbage collection removed its files.
+        A file that the current metadata still names is a damaged table, which no retry
+        repairs, so the caller raises its own error.
+        """
+        if not isinstance(error, FileNotFoundError):
+            return
+        current = self.metadata_manager.refresh()
+        if current is None or any(
+            s.snapshot_id == base_metadata.current_snapshot_id for s in current.snapshots
+        ):
+            return
+        raise ConcurrentModificationException(
+            f"Snapshot {base_metadata.current_snapshot_id}, which this commit was built on, has been "
+            f"expired and its files are gone"
+        ) from error
 
     @staticmethod
     def _compaction_threshold(metadata: TableMetadata) -> int:
@@ -268,6 +292,8 @@ class _CommitOpsMixin:
                     expected_checksum=manifest.checksum,
                 ))
             except Exception as e:
+                if base_metadata is not None:
+                    self._raise_if_base_was_removed(base_metadata, e)
                 raise RuntimeError(
                     f"Failed to read manifest {manifest.manifest_path} during compaction"
                 ) from e
@@ -319,12 +345,10 @@ class _CommitOpsMixin:
         snapshot and the `retain_last` most recent ones."""
 
         def mutator(metadata: TableMetadata) -> None:
-            from .snapshot_manager import repoint_parents_to_surviving_ancestors
-
             protected = {metadata.current_snapshot_id}
             if retain_last:
-                by_time = sorted(metadata.snapshots, key=lambda s: s.timestamp_ms)
-                protected.update(s.snapshot_id for s in by_time[-retain_last:])
+                by_commit = sorted(metadata.snapshots, key=commit_order)
+                protected.update(s.snapshot_id for s in by_commit[-retain_last:])
             kept = [
                 s for s in metadata.snapshots
                 if s.snapshot_id in protected

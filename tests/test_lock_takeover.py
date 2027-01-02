@@ -60,7 +60,7 @@ class FakeS3:
         obj = self.objects.get(Key)
         if obj is None:
             raise botocore.exceptions.ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-        return {"Body": io.BytesIO(obj[0]), "ETag": obj[1]}
+        return {"Body": io.BytesIO(obj[0]), "ETag": obj[1], "LastModified": obj[2]}
 
     def delete_object(self, Bucket, Key, **kw):
         self.objects.pop(Key, None)
@@ -116,7 +116,7 @@ def test_a_lock_that_is_still_being_renewed_is_refused(monkeypatch):
         message = str(exc.value)
         assert "last renewed" in message and "lease 2s" in message, message
         assert "deleting" in message.lower(), "the message must warn against deleting a held lock"
-        assert s3.objects[KEY][0] == holder.lock_id.encode()  # never stolen
+        assert s3.objects[KEY][0].split(b":")[0] == holder.lock_id.encode()  # never stolen
     finally:
         renewing.set()
         t.join(5)

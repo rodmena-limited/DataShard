@@ -5,12 +5,17 @@ storage_backend.py for the 500-line file cap (#71).
 
 import io
 import json
+import threading
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from .integrity import IntegrityChecker
 from .logging_config import get_logger
+from .s3_client import _S3ClientMixin
+from .s3_consistency import is_precondition_failure
+from .s3_listing import _S3ListingMixin
 from .s3_range_file import S3FileStream, S3RangeFile
-from .storage_backend import CASConflictError, StorageBackend
+from .storage_backend import CASConflictError
+from .storage_clock import StorageClock
 
 if TYPE_CHECKING:
     from .lock_provider import LockProvider
@@ -18,7 +23,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 try:
-    import boto3
+    import boto3  # noqa: F401 - probed here, used in s3_client
     from botocore.exceptions import ClientError
 
     BOTO3_AVAILABLE = True
@@ -37,7 +42,7 @@ UNSAFE_LOCK_MESSAGE = (
 )
 
 
-class S3StorageBackend(StorageBackend):
+class S3StorageBackend(_S3ClientMixin, _S3ListingMixin):
     """S3-compatible storage backend (AWS S3, MinIO, OVH, etc.)"""
 
     def __init__(
@@ -73,27 +78,8 @@ class S3StorageBackend(StorageBackend):
         self.secret_key = secret_key
         self.region = region
 
-        # Create S3 client
-        session = boto3.session.Session()
-
-        from botocore.config import Config
-
-        s3_config: Dict[str, Any] = {
-            "region_name": region,
-            # botocore's own retries multiply datashard's with_s3_retry layer; one
-            # low-level retry for connection blips is enough (#74). The pool size
-            # serves parallel scans without 'connection pool is full' churn.
-            "config": Config(retries={"max_attempts": 2, "mode": "standard"}, max_pool_connections=32),
-        }
-
-        if endpoint_url:
-            s3_config["endpoint_url"] = endpoint_url
-
-        if access_key and secret_key:
-            s3_config["aws_access_key_id"] = access_key
-            s3_config["aws_secret_access_key"] = secret_key
-
-        self.s3 = session.client("s3", **s3_config)
+        self._clock = StorageClock()
+        self._guards = threading.local()
 
         if endpoint_url and endpoint_url.lower().startswith("http://"):
             logger.warning(
@@ -119,16 +105,6 @@ class S3StorageBackend(StorageBackend):
         from .s3_cas_probe import detect_conditional_writes
 
         return detect_conditional_writes(self.s3, self.bucket, self._get_s3_key, self.endpoint_url)
-
-    def _get_s3_key(self, path: str) -> str:
-        """Convert path to S3 key"""
-        # Remove leading slash if present
-        path = path.lstrip("/")
-
-        # Add prefix if configured
-        if self.prefix:
-            return f"{self.prefix}/{path}"
-        return path
 
     def read_file(self, path: str) -> bytes:
         """Read file from S3 with retry logic for eventual consistency.
@@ -271,8 +247,7 @@ class S3StorageBackend(StorageBackend):
         try:
             self.s3.put_object(**kwargs)
         except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
-            if code in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
+            if is_precondition_failure(e):
                 raise CASConflictError(
                     f"CAS write lost race for s3://{self.bucket}/{key}"
                 ) from e
@@ -321,178 +296,15 @@ class S3StorageBackend(StorageBackend):
 
         return with_s3_retry(exists_op, f"S3 exists: {key}")
 
-    def list_files(self, prefix: str) -> List[str]:
-        """List objects under a prefix, retried like every other S3 read.
-
-        Garbage collection decides what to delete from this listing, so a
-        transient failure here must surface as an error (the caller aborts),
-        never as a short list.
-        """
-        from .s3_consistency import with_s3_retry
-
-        # Directory semantics: '<table>/data' must list '<table>/data/...' only,
-        # never the sibling '<table>/data_export/...' (#63: GC deleted those).
-        s3_prefix = self._get_s3_key(prefix).rstrip("/")
-        if s3_prefix:
-            s3_prefix += "/"
-
-        def list_op() -> List[str]:
-            result = []
-            paginator = self.s3.get_paginator("list_objects_v2")
-
-            for page in paginator.paginate(Bucket=self.bucket, Prefix=s3_prefix):
-                if "Contents" not in page:
-                    continue
-
-                for obj in page["Contents"]:
-                    key = obj["Key"]
-                    # Remove prefix to get relative path
-                    if self.prefix and key.startswith(self.prefix + "/"):
-                        rel_path = key[len(self.prefix) + 1 :]
-                    else:
-                        rel_path = key
-                    result.append(rel_path)
-
-            return result
-
-        return with_s3_retry(list_op, f"S3 list: {s3_prefix}")
-
-    def delete_file(self, path: str) -> None:
-        """Delete an object, retrying transient errors.
-
-        Without a retry a blip leaves an orphan behind on every GC pass.
-        """
-        from .s3_consistency import with_s3_retry
-
-        key = self._get_s3_key(path)
-
-        def delete_op() -> None:
-            self.s3.delete_object(Bucket=self.bucket, Key=key)
-
-        with_s3_retry(delete_op, f"S3 delete: {key}")
-
-    def delete_files(self, paths: List[str]) -> None:
-        """Bulk delete (DeleteObjects, 1000 keys per request), retried (#67)."""
-        from .s3_consistency import with_s3_retry
-
-        keys = [self._get_s3_key(p) for p in paths]
-        for i in range(0, len(keys), 1000):
-            chunk = keys[i : i + 1000]
-
-            def delete_op(chunk: List[str] = chunk) -> None:
-                resp = self.s3.delete_objects(
-                    Bucket=self.bucket,
-                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
-                )
-                errors = resp.get("Errors") or []
-                if errors:
-                    raise IOError(f"S3 DeleteObjects reported {len(errors)} error(s): {errors[:3]}")
-
-            with_s3_retry(delete_op, f"S3 bulk delete: {len(chunk)} keys")
-
     def makedirs(self, path: str, exist_ok: bool = True) -> None:
         """No-op for S3 - directories don't need to be created"""
         pass
 
-    def get_size(self, path: str) -> int:
-        from .s3_consistency import with_s3_retry
-
-        key = self._get_s3_key(path)
-
-        def size_op() -> int:
-            try:
-                response = self.s3.head_object(Bucket=self.bucket, Key=key)
-                return int(response["ContentLength"])
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "404":
-                    raise FileNotFoundError(
-                        f"S3 object not found: s3://{self.bucket}/{key}"
-                    ) from e
-                raise
-
-        return with_s3_retry(size_op, f"S3 size: {key}")
-
-    def list_files_with_mtime(self, prefix: str) -> List[Tuple[str, float]]:
-        """Listing with LastModified per key: no HEAD per object (#77)."""
-        from .s3_consistency import with_s3_retry
-
-        s3_prefix = self._get_s3_key(prefix).rstrip("/")
-        if s3_prefix:
-            s3_prefix += "/"
-
-        def list_op() -> List[Tuple[str, float]]:
-            result: List[Tuple[str, float]] = []
-            paginator = self.s3.get_paginator("list_objects_v2")
-            for page in paginator.paginate(Bucket=self.bucket, Prefix=s3_prefix):
-                for obj in page.get("Contents", []):
-                    key = obj["Key"]
-                    if self.prefix and key.startswith(self.prefix + "/"):
-                        rel_path = key[len(self.prefix) + 1 :]
-                    else:
-                        rel_path = key
-                    result.append((rel_path, float(obj["LastModified"].timestamp())))
-            return result
-
-        return with_s3_retry(list_op, f"S3 list+mtime: {s3_prefix}")
-
-    def clock_ms(self) -> float:
-        """The S3 server's clock, from the HTTP Date header of a HEAD request (#77).
-
-        Falls back to the local clock (with a warning) only if the provider sends
-        no Date header - HTTP/1.1 requires one, so that should not happen.
-        """
-        from email.utils import parsedate_to_datetime
-
-        from .s3_consistency import with_s3_retry
-
-        key = self._get_s3_key("metadata/version-hint.text")
-
-        def head_op() -> Dict[str, Any]:
-            try:
-                return dict(self.s3.head_object(Bucket=self.bucket, Key=key))
-            except ClientError as e:
-                if e.response.get("Error", {}).get("Code", "") in ("404", "NoSuchKey", "NotFound"):
-                    return dict(e.response)  # the headers travel with the error response
-                raise
-
-        resp = with_s3_retry(head_op, "S3 clock (HEAD)")
-        headers = resp.get("ResponseMetadata", {}).get("HTTPHeaders", {})
-        date_header = headers.get("date") or headers.get("Date")
-        if date_header:
-            try:
-                return parsedate_to_datetime(date_header).timestamp() * 1000
-            except (TypeError, ValueError):
-                pass
-        logger.warning("S3 response carried no usable Date header; using the local clock for GC age decisions")
-        return super().clock_ms()
-
-    def get_modified_time(self, path: str) -> float:
-        """Object mtime, retried: GC compares it against the grace period, and
-        a failure there is treated as 'cannot classify'."""
-        from .s3_consistency import with_s3_retry
-
-        key = self._get_s3_key(path)
-
-        def mtime_op() -> float:
-            try:
-                response = self.s3.head_object(Bucket=self.bucket, Key=key)
-                return float(response["LastModified"].timestamp())
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "404":
-                    raise FileNotFoundError(
-                        f"S3 object not found: s3://{self.bucket}/{key}"
-                    ) from e
-                raise
-
-        return with_s3_retry(mtime_op, f"S3 mtime: {key}")
-
     def create_lock(self, path: str, timeout: float = 30.0) -> "LockProvider":
-        key = self._get_s3_key(path)
-        if self.use_conditional_writes:
-            from .lock_provider import S3LockProvider
-            return S3LockProvider(self.s3, self.bucket, key, timeout)
-        else:
-            from .lock_provider_polling import S3PollingLockProvider
-            return S3PollingLockProvider(self.s3, self.bucket, key, timeout)
+        from .lock_provider_polling import S3PollingLockProvider
+        from .lock_provider_s3 import S3LockProvider
 
-
+        provider = S3LockProvider if self.use_conditional_writes else S3PollingLockProvider
+        return provider(
+            self.s3, self.bucket, self._get_s3_key(path), timeout, client_source=lambda: self.s3
+        )

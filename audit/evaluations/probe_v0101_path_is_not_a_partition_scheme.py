@@ -11,7 +11,8 @@ raise.
 
 Both claims here are paired with a CONTROL that shows raw pyarrow doing the wrong
 thing on the very same file, so a passing datashard read is evidence rather than a
-coincidence of layout.
+coincidence of layout. pyarrow 25 stopped reading columns out of the path of a single
+file, so there the control is that raw pyarrow returns the columns of the file.
 """
 import glob
 import os
@@ -32,6 +33,7 @@ SCHEMA = Schema(schema_id=1, fields=[
 # The directory value and the column value differ ON PURPOSE: in the reporting user's
 # tables the directory holds the exchange pair and the column the venue's pair.
 PATH_VALUE, ROW_VALUE = "ZEN-USD", "ZEN-USDT"
+PYARROW_INFERS = int(pa.__version__.split(".")[0]) < 25
 tmp = tempfile.mkdtemp(prefix="audit_hivepath_")
 
 
@@ -51,11 +53,10 @@ def a_data_file(path):
 # 1. a path segment whose key matches a column must not replace the column's value
 path = build("collide", f"symbol={PATH_VALUE}", "day=2026-09-08")
 try:
-    pq.read_table(a_data_file(path))
-    control = "raw pyarrow read it cleanly - THIS FIXTURE NO LONGER TRIGGERS INFERENCE"
-    control_ok = False
+    names = pq.read_table(a_data_file(path)).schema.names
+    control, control_ok = f"raw pyarrow {pa.__version__} read {names}", not PYARROW_INFERS and names == ["symbol", "n"]
 except pa.ArrowTypeError as e:
-    control, control_ok = f"raw pyarrow: {str(e).splitlines()[0][:80]}", True
+    control, control_ok = f"raw pyarrow {pa.__version__}: {str(e).splitlines()[0][:80]}", PYARROW_INFERS
 t = load_table(path)
 try:
     values = {r["symbol"] for r in t.scan()}
@@ -79,9 +80,8 @@ t = load_table(path)
 cols = t.to_arrow().schema.names
 H.report(
     "a-non-colliding-path-segment-does-not-inject-a-column",
-    cols == ["symbol", "n"] and "venue" in injected,
-    f"datashard returned {cols}; control: raw pyarrow returned {injected} for the same file "
-    f"(the injected 'venue' is what a scan used to hand callers)",
+    cols == ["symbol", "n"] and ("venue" in injected) == PYARROW_INFERS,
+    f"datashard returned {cols}; control: raw pyarrow {pa.__version__} returned {injected} for the same file",
 )
 
 # 3. the property behind both: location does not change the answer

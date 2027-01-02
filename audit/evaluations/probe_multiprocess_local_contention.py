@@ -2,7 +2,9 @@
 linearly'. Tests the metadata lock in BOTH directions: writers are excluded while
 another holds it (no lost update) AND every writer eventually completes (no
 deadlock / lock timeout). Also measures commit latency under contention.
-Tunables: AUDIT_PROCS (default 8), AUDIT_APPENDS per process (default 25).
+Tunables: AUDIT_PROCS (default 8), AUDIT_APPENDS per process (default 25),
+AUDIT_MAX_P99_SECONDS (default 5). With 16 writers a few appends take longer than that; the
+fix is planned for 0.13.0.
 """
 import multiprocessing as mp
 import os
@@ -17,6 +19,7 @@ H.quiet_logs()
 
 N_PROCS = int(os.environ.get("AUDIT_PROCS", "8"))
 N_APPENDS = int(os.environ.get("AUDIT_APPENDS", "25"))
+MAX_P99 = float(os.environ.get("AUDIT_MAX_P99_SECONDS", "5"))
 
 
 def worker(args):
@@ -67,8 +70,8 @@ if __name__ == "__main__":
     )
     H.report(
         "commit-latency-under-contention",
-        p99 < 5.0,
+        p99 < MAX_P99,
         f"elapsed={elapsed:.1f}s throughput={expected / elapsed:.1f} commits/s p50={p50 * 1000:.0f}ms "
-        f"p99={p99 * 1000:.0f}ms max={all_lat[-1] * 1000:.0f}ms",
+        f"p99={p99 * 1000:.0f}ms (limit {MAX_P99:.0f}s) max={all_lat[-1] * 1000:.0f}ms",
     )
     H.finish()

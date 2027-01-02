@@ -96,17 +96,16 @@ def part2_commit_level(conditional):
     key = tA.metadata_manager.lock_provider.key
     gate, headed, b_done = threading.Event(), threading.Event(), threading.Event()
     tB.metadata_manager.lock_provider.s3 = DelayedClient(tB.storage.s3, key, gate, headed)
-    mmA = tA.metadata_manager
-    orig_commit_point = mmA._write_metadata_file_exclusive
+    create_version = tA.storage.create_exclusive
 
     def slow_commit_point(*a, **k):
         gate.set()  # A reached its commit point; B's delayed lock PUT now lands
         b_done.wait(20)  # A's commit-point PUT suffers a latency spike while B commits
-        return orig_commit_point(*a, **k)
+        return create_version(*a, **k)
 
     # Since 0.10 the commit point is the exclusive create of v{N+1}.metadata.json (#86),
     # so that is what a latency spike must be injected into.
-    mmA._write_metadata_file_exclusive = slow_commit_point
+    tA.storage.create_exclusive = slow_commit_point
     res = {}
 
     def run(tag, t):

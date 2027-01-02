@@ -74,7 +74,14 @@ The report it returns is documented on :func:`datashard.migrate_table`; the keys
 ``data_files`` counts manifest *entries* rewritten — no parquet file is touched.
 
 It is idempotent: running it on a migrated table reports ``already-migrated`` and changes
-nothing.
+nothing. If a run is interrupted
+before it renames the old hint, run ``migrate`` again. Until then clients older than 0.10 can still
+commit to the table, newer clients refuse to open it, and the next run migrates it with everything
+the old clients have added.
+
+An interrupted migration by 0.10 or 0.11 can leave both hints in place. Old and new clients
+then write two separate histories. ``migrate`` then raises ``AmbiguousMetadataError`` and leaves both as
+they are. ``garbage_collect()`` refuses to run while the old hint exists.
 
 There is no downgrade
 ---------------------

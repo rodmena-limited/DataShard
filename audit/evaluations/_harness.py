@@ -14,7 +14,8 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, "src")
+# AUDIT_SRC runs a probe against the sources of another version.
+SRC = os.environ.get("AUDIT_SRC") or os.path.join(ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
@@ -46,6 +47,8 @@ def local_env():
 def quiet_logs(level="ERROR"):
     import logging
 
+    import datashard  # noqa: F401 - its first import sets the level to INFO
+
     logging.getLogger("datashard").setLevel(getattr(logging, level))
     logging.getLogger("datashard.lock_provider").setLevel(getattr(logging, level))
     logging.getLogger("datashard.garbage_collector").setLevel(getattr(logging, level))
@@ -62,6 +65,33 @@ def simple_schema():
             {"id": 3, "name": "value", "type": "double", "required": False},
         ],
     )
+
+
+def age_files(root, hours):
+    """Let `hours` pass for a table: move the time of each of its files into the past."""
+    for directory, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(directory, name)
+            then = os.path.getmtime(path) - hours * 3600
+            os.utime(path, (then, then))
+
+
+def read_ids(path):
+    """The sorted ids a new reader sees, or the name of the error it gets."""
+    from datashard import load_table
+
+    try:
+        return sorted(r["id"] for r in load_table(path).scan())
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
+
+
+def outcome_of(action):
+    """What `action` returned, or the name of the exception it raised."""
+    try:
+        return action()
+    except BaseException as e:  # noqa: BLE001
+        return type(e).__name__
 
 
 MOTO_PORT = int(os.environ.get("AUDIT_MOTO_PORT", "5599"))

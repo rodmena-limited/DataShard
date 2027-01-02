@@ -14,13 +14,12 @@ from typing import Optional, Set
 
 from .exceptions import GarbageCollectionAborted
 from .logging_config import get_logger
-from .storage_backend import StorageBackend
+from .storage_backend import TEMP_PREFIX, StorageBackend
 
 logger = get_logger(__name__)
 
 INFLIGHT_PATH = "metadata/inflight"
 MARKER_SUFFIX = ".inflight"
-TEMP_PREFIX = ".tmp."
 
 _UNIQUE_SUFFIX_RE = re.compile(r"\.[0-9a-f]{8}(?:[0-9a-f]{24})?$")
 

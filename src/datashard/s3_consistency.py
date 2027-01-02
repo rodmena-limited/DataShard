@@ -5,9 +5,11 @@ Provides retry logic and consistency checks for S3 operations.
 """
 
 import time
-from typing import Any, Callable, Optional, TypeVar
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 from .logging_config import get_logger
+from .storage_clock import http_date
 
 logger = get_logger(__name__)
 
@@ -70,6 +72,57 @@ def is_not_found_error(exc: BaseException) -> bool:
     if not isinstance(response, dict):
         return False
     return response.get("Error", {}).get("Code", "") in NOT_FOUND_S3_ERROR_CODES
+
+
+PRECONDITION_S3_ERROR_CODES = frozenset({"PreconditionFailed", "412", "ConditionalRequestConflict"})
+
+_TRANSIENT_S3_ERROR_CODES = frozenset({
+    "InternalError",
+    "RequestTimeout",
+    "RequestTimeoutException",
+    "ServiceUnavailable",
+    "SlowDown",
+    "Throttling",
+    "ThrottlingException",
+    "TooManyRequests",
+})
+
+
+def _s3_error(exc: BaseException) -> Dict[str, Any]:
+    response = getattr(exc, "response", None)
+    return response if isinstance(response, dict) else {}
+
+
+def is_precondition_failure(exc: BaseException) -> bool:
+    """True when S3 refused a conditional write because its condition did not hold."""
+    return _s3_error(exc).get("Error", {}).get("Code", "") in PRECONDITION_S3_ERROR_CODES
+
+
+def is_transient_s3_error(exc: BaseException) -> bool:
+    """True for an S3 or network error that the same request may not meet again."""
+    response = _s3_error(exc)
+    if response:
+        code = response.get("Error", {}).get("Code", "")
+        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
+        if code == "NotImplemented" or status == 501:
+            return False
+        return code in _TRANSIENT_S3_ERROR_CODES or str(code) in ("429", "500", "502", "503", "504") or (
+            status == 429 or status >= 500
+        )
+    try:
+        from botocore.exceptions import (
+            ConnectionError as BotoConnectionError,
+            HTTPClientError,
+        )
+    except ImportError:
+        return isinstance(exc, (ConnectionError, TimeoutError))
+    return isinstance(exc, (BotoConnectionError, HTTPClientError, ConnectionError, TimeoutError))
+
+
+def server_time(answer: Dict[str, Any]) -> datetime:
+    """The time in the `Date` header of an S3 answer, or this host's time without one."""
+    headers = answer.get("ResponseMetadata", {}).get("HTTPHeaders", {})
+    return http_date(headers) or datetime.now(timezone.utc)
 
 
 class S3ConsistencyHandler:

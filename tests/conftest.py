@@ -5,6 +5,7 @@ when one is set (a real provider), and otherwise against a moto_server started
 once per session - so the S3 code path is exercised in every CI run, not only
 when someone exports credentials (#65).
 """
+import importlib.util
 import os
 import shutil
 import socket
@@ -154,6 +155,26 @@ def s3_env(s3_test_endpoint, monkeypatch):
         yield ctx
     finally:
         ctx.cleanup()
+
+
+def _proxy_class():
+    path = os.path.join(os.path.dirname(__file__), "..", "audit", "evaluations", "_fault_proxy.py")
+    spec = importlib.util.spec_from_file_location("_fault_proxy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.FaultProxy
+
+
+@pytest.fixture
+def faults(s3_env, s3_test_endpoint, monkeypatch):
+    """`s3_env` behind a proxy that injects faults. Set `faults.rule` to choose them."""
+    if "127.0.0.1" not in s3_test_endpoint.get("DATASHARD_S3_ENDPOINT", ""):
+        pytest.skip("faults are injected in front of the local test server only")
+    proxy = _proxy_class()(s3_test_endpoint["DATASHARD_S3_ENDPOINT"])
+    monkeypatch.setenv("DATASHARD_S3_ENDPOINT", proxy.url)
+    monkeypatch.setattr("datashard.s3_cas_probe._CAS_SUPPORT_CACHE", {})
+    yield proxy
+    proxy.close()
 
 
 # ---------------------------------------------------------------- scan-test fixtures

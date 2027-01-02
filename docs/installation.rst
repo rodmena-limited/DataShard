@@ -6,7 +6,7 @@ This guide covers how to install datashard for different use cases.
 Prerequisites
 -------------
 
-- Python 3.7 or higher
+- Python 3.10 or higher
 - pip package manager
 
 Installing from PyPI
@@ -24,7 +24,8 @@ For S3 storage support, install with the ``s3`` extra:
 
    pip install datashard[s3]
 
-This includes the ``boto3`` library required for S3-compatible storage backends.
+This includes ``boto3`` 1.35.69 or later. Older versions do not know the ``IfMatch`` parameter of
+``put_object``, which the table lock needs.
 
 Installing from Source
 ----------------------

@@ -1,9 +1,8 @@
 """
-Disk space utilities for datashard.
-
-Provides disk space checking and management.
+Disk utilities for datashard: free-space checks and durable directories.
 """
 
+import errno
 import os
 import shutil
 from typing import NamedTuple
@@ -11,6 +10,8 @@ from typing import NamedTuple
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
+
+STORAGE_FULL = frozenset({errno.ENOSPC, errno.EDQUOT})
 
 
 class DiskSpace(NamedTuple):
@@ -121,3 +122,44 @@ def estimate_write_size(data: bytes, overhead_factor: float = 1.2) -> int:
         Estimated bytes required
     """
     return int(len(data) * overhead_factor)
+
+
+# What a platform or filesystem answers that cannot sync a directory.
+_NO_DIRECTORY_SYNC = frozenset({
+    errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EACCES, errno.EPERM, errno.EBADF,
+    errno.EISDIR,
+})
+
+
+def fsync_directory(path: str) -> None:
+    """Make the entries of a directory durable, where the platform can do that.
+
+    Raises:
+        OSError: the storage failed (EIO, for example), so the entries may not be durable.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if e.errno not in _NO_DIRECTORY_SYNC:
+            raise
+
+
+def make_directories(path: str) -> None:
+    """Create `path` and its missing parents, and make the new entries durable (#112)."""
+    created = []
+    current = path
+    while current and not os.path.isdir(current):
+        created.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    if not created:
+        return
+    os.makedirs(path, exist_ok=True)
+    for directory in reversed(created):
+        fsync_directory(os.path.dirname(directory) or ".")
