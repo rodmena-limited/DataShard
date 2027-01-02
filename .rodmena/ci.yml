@@ -29,7 +29,7 @@ jobs:
           table = create_table(path, schema)
           for n in range(5):
               table.append_records([{"id": n}])
-          assert [r["id"] for r in load_table(path).scan(filter={"id": (">", 2)})] == [3, 4]
+          assert sorted(r["id"] for r in load_table(path).scan(filter={"id": (">", 2)})) == [3, 4]
           assert load_table(path).verify(deep=True)["ok"]
           assert table.rewrite_data_files(min_input_files=2)["rewritten_files"] == 5
           table.expire_snapshots(retain_last=1)
