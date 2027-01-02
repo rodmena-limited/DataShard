@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datashard"
-version = "0.12.0"
+version = "0.13.0"
 description = "Safe concurrent data operations for ML/AI workloads, Python implementation of Apache Iceberg concepts with S3 support"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -71,6 +71,7 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/rodmena-limited/datashard"
 Repository = "https://github.com/rodmena-limited/datashard"
+Changelog = "https://github.com/rodmena-limited/datashard/blob/main/CHANGELOG.md"
 Documentation = "https://datashard.readthedocs.io/"
 
 [tool.setuptools.packages.find]

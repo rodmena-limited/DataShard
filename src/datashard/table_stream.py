@@ -84,7 +84,9 @@ class _StreamMixin:
         # A uuid predicate runs after the column is decoded, as in scan() (#92).
         pushdown, after_decode = split_uuid_expressions(expressions, schema)
         if expressions and data_files and schema:
-            data_files = prune_files_by_bounds(data_files, pushdown + after_decode, schema)
+            expressions = pushdown + after_decode
+            data_files = self._prune_by_partition(data_files, expressions, metadata, schema)
+            data_files = prune_files_by_bounds(data_files, expressions, schema)
 
         if not data_files:
             return

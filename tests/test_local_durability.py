@@ -392,16 +392,25 @@ def test_a_stalled_reader_does_not_move_the_hint_back(table, monkeypatch):
     _set_hint(table, 2)
     writer = load_table(table.table_path)
     _set_hint(table, 2)
-    provider = reader.metadata_manager.lock_provider
-    real = provider.try_acquire
+    create_lock = reader.storage.create_lock
+    stalls = []
 
-    def stalled():
-        for i in range(14):
-            writer.append_records([{"id": 10 + i}])
-        return real()
+    def lock_of_a_stalled_reader(*args, **kwargs):
+        provider = create_lock(*args, **kwargs)
+        real = provider.try_acquire
 
-    monkeypatch.setattr(provider, "try_acquire", stalled)
+        def stalled():
+            stalls.append(True)
+            for i in range(14):
+                writer.append_records([{"id": 10 + i}])
+            return real()
+
+        provider.try_acquire = stalled
+        return provider
+
+    monkeypatch.setattr(reader.storage, "create_lock", lock_of_a_stalled_reader)
     reader.metadata_manager.refresh()
+    assert stalls == [True]
     assert _hint(table) == 17
     assert len(_rows(table)) == 16
 

@@ -9,6 +9,8 @@ that lets DuckDB read the files itself and therefore bypasses those checks.
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
+import pyarrow as pa
+
 from .file_manager import FileManager
 from .s3_backend import S3StorageBackend
 from .storage_backend import StorageBackend
@@ -67,16 +69,14 @@ class _DuckDBMixin:
 
     def sql(self, query: str, alias: str = "t", **scan_kwargs: Any) -> Any:
         """Run one DuckDB SQL query over this table (visible as `alias`) and return a
-        pyarrow.Table. Example: table.sql("SELECT symbol, sum(qty) FROM t GROUP BY 1").
+        pyarrow.Table, which is empty for a statement without a result. Example: table.sql("SELECT symbol, sum(qty) FROM t GROUP BY 1").
         """
         duckdb = _require_duckdb()
         con = duckdb.connect()
         try:
             self.to_duckdb(con, view_name=alias, **scan_kwargs)
-            result = con.execute(query)
-            # duckdb >= 1.5 deprecates fetch_arrow_table() in favour of to_arrow_table()
-            fetch = getattr(result, "to_arrow_table", None) or result.fetch_arrow_table
-            return fetch()
+            relation = con.sql(query)
+            return relation.to_arrow_table() if relation is not None else pa.table({})
         finally:
             con.close()
 

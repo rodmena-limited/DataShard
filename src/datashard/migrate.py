@@ -24,7 +24,6 @@ from .metadata_serde import (
 )
 from .metadata_serde_legacy import legacy_dict_to_metadata
 from .relocate import SnapshotRewriter
-from .table_lock import run_locked
 from .version_hint import (
     LEGACY_HINT_PATH,
     LEGACY_METADATA_FILE_RE,
@@ -190,8 +189,7 @@ def migrate_table(table_path: str, dry_run: bool = False, metadata_file: Optiona
     versions, legacy = mm._metadata_versions_on_disk()
     if not (versions or legacy or mm.storage.exists(LEGACY_HINT_PATH)):
         raise ValueError(f"No pre-0.10 datashard table found at {table_path}")
-    with mm._lock:
-        return run_locked(mm.lock_provider, lambda: _migrate_locked(mm, dry_run, metadata_file))
+    return mm.run_exclusively(lambda: _migrate_locked(mm, dry_run, metadata_file))
 
 
 def _migrate_locked(mm: MetadataManager, dry_run: bool, metadata_file: Optional[str]) -> Dict[str, Any]:

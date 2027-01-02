@@ -1,7 +1,7 @@
 # #112: [0.12.0] Local commit gaps: no hard links, new directories, hint moving backwards
 
 - Ticket: issuedb #112
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

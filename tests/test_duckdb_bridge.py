@@ -109,6 +109,19 @@ def test_append_arrow_rejects_unknown_columns_nulls_in_required_and_bad_types(tm
     assert t.to_arrow().to_pylist() == [{"symbol": "OK", "qty": 2, "px": None}]
 
 
+def test_sql_result_keeps_order_and_repeated_columns_without_a_second_copy(tmp_path, recwarn):
+    t = _table(tmp_path)
+    expected = sorted((r["qty"] for r in t.scan()), reverse=True)
+    out = t.sql("SELECT qty, qty FROM t ORDER BY qty DESC")
+    assert [column.to_pylist() for column in out.columns] == [expected, expected]
+    assert [w for w in recwarn if "extra copy" in str(w.message)] == []
+
+
+def test_a_statement_without_a_result_gives_an_empty_table(tmp_path):
+    out = _table(tmp_path).sql("SET threads = 1")
+    assert isinstance(out, pa.Table) and out.num_rows == 0
+
+
 def test_duckdb_result_round_trips_into_the_table(tmp_path):
     t = _table(tmp_path)
     con = duckdb.connect()

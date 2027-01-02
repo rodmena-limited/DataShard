@@ -59,6 +59,23 @@ that fail with a temporary error are repeated until the timeout. If the holder w
 next writer takes the lock over once the lease has run out. A process that could not release its own
 lock takes it over at its next commit without waiting.
 
+Many writers on one table
+-------------------------
+
+Commits to one table run one after the other, and on S3 each of them needs several requests. We
+measured 8 processes that made 40 appends together on OVH Object Storage in the region ``uk``:
+
+===================  ==============  ====================
+Writers run in       40 appends      Slowest append
+===================  ==============  ====================
+London               24 to 41 s      12 to 26 s
+Warsaw               84 to 114 s     35 to 92 s
+===================  ==============  ====================
+
+The ranges hold for 0.12.0 and for 0.13.0. All rows were there after each run. If your writers cannot
+wait that long, collect rows and append them in fewer and larger commits, let one process write for the
+others, or give each writer a table of its own. Run the writers close to the bucket.
+
 Configuration
 =============
 

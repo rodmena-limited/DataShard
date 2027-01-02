@@ -217,8 +217,9 @@ class GarbageCollector:
         gap, which readers rely on when they look for a newer version (#112).
         """
         meta_dir = self.metadata_manager.metadata_path
-        metadata = run.same_table(self.metadata_manager.refresh())
-        current_version = self.metadata_manager.current_version
+        found = self.metadata_manager.refresh_with_version()
+        metadata = run.same_table(found[0] if found else None)
+        current_version = found[1] if found else 0
         oldest_kept_version = current_version - previous_versions_max(metadata.properties)
 
         keep: Set[str] = {oldest_needed} if oldest_needed else set()

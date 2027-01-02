@@ -1,4 +1,4 @@
-"""Claim (#109 REQ-19, CHANGELOG): clients of 0.11 and of this version can work on one table while
+"""Claim (#109 REQ-19, CHANGELOG): clients of an older and of this version can work on one table while
 this version collects garbage. Each row whose append was confirmed is there once, and both
 versions read the same rows.
 
@@ -100,7 +100,7 @@ def run(kind, path):
     create_table(path, H.simple_schema())
     sources = [OLD, H.SRC]
     versions = [answer(child(s, kind, "version"))["version"] for s in sources]
-    H.report(f"{kind}-two-versions", versions[0] != versions[1] and versions[0].startswith("0.11."), f"{versions}")
+    H.report(f"{kind}-two-versions", versions[0] in ("0.11.3", "0.12.0") and versions[0] != versions[1], f"{versions}")
     stop, deleted, failures = threading.Event(), Counter(), []
 
     def maintenance():

@@ -1,7 +1,7 @@
 # #115: [0.12.0] Snapshot times follow the clock of each writer
 
 - Ticket: issuedb #115
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

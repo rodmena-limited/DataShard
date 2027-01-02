@@ -150,9 +150,9 @@ For advanced use cases where you have pre-existing Parquet files:
    from datashard import DataFile, FileFormat
 
    with table.new_transaction() as tx:
-       # Create a data file reference
+       # The file is already in the data directory of the table
        data_file = DataFile(
-           file_path="/path/to/data.parquet",
+           file_path="data/imported-2027-01-01.parquet",
            file_format=FileFormat.PARQUET,
            partition_values={},
            record_count=100,
@@ -161,6 +161,19 @@ For advanced use cases where you have pre-existing Parquet files:
 
        # Add the file to the transaction
        tx.append_files([data_file])
+
+datashard takes the number of rows and the size from the file, and logs a warning if yours
+differ. ``append_files()`` raises ``ValueError`` if the table or the transaction already holds the
+file. For a partitioned table, ``partition_values`` needs an entry for each partition field. Use
+``None`` where the value is null. Give each new file a new name.
+
+datashard does not compare the partition values and the column bounds (``lower_bounds`` and
+``upper_bounds``) with the rows. Scans and other engines skip files because of them, and a wrong one
+hides rows. Leave the bounds out if they were not computed from this file.
+
+To find a file that the table already holds, the first commit with ``append_files()`` on an open
+``Table`` reads all manifests of the table. Later commits read only the new ones, so keep the
+``Table`` object when you append files often.
 
 Explicit Commit and Rollback
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

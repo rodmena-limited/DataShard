@@ -1,7 +1,7 @@
 # #114: [0.12.0] An interrupted migration leaves two histories, and relocate can lose the table
 
 - Ticket: issuedb #114
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

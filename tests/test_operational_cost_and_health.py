@@ -133,7 +133,7 @@ def test_verify_never_raises_even_when_the_table_is_unopenable(tmp_path):
         if os.path.isfile(p):
             os.remove(p)
     report = gone.verify()
-    assert report["ok"] is False and "no table" in report["errors"][0].lower()
+    assert report["ok"] is False and "has disappeared" in report["errors"][0]
 
 
 def test_verify_deep_checks_whole_file_checksums_and_limit_samples(tmp_path):

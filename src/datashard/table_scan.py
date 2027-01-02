@@ -22,6 +22,13 @@ logger = get_logger(__name__)
 _VERIFY_MODES = ("page", "full", "off")
 
 
+def _usable_cpus() -> int:
+    """The CPUs that this process may use. A container can have fewer than the host."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0)) or 1
+    return os.cpu_count() or 1
+
+
 class _ScanMixin:
     """Everything that reads data files."""
 
@@ -212,7 +219,7 @@ class _ScanMixin:
             return table
 
         if parallel:
-            n_workers = parallel if isinstance(parallel, int) else (os.cpu_count() or 4)
+            n_workers = _usable_cpus() if parallel is True else int(parallel)
             with ThreadPoolExecutor(max_workers=n_workers) as executor:
                 tables = list(executor.map(read_one, data_files))
         else:
