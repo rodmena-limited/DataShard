@@ -71,6 +71,7 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/rodmena-limited/datashard"
 Repository = "https://github.com/rodmena-limited/datashard"
+Changelog = "https://github.com/rodmena-limited/datashard/blob/main/CHANGELOG.md"
 Documentation = "https://datashard.readthedocs.io/"
 
 [tool.setuptools.packages.find]
