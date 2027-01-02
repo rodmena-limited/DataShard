@@ -1,6 +1,6 @@
-====================
+=====================
 S3-Compatible Storage
-====================
+=====================
 
 .. note::
    S3 storage support is available since DataShard v0.2.2
