@@ -1,7 +1,7 @@
 # #119: [0.12.0] The pyarrow limit blocks the fix for CVE-2026-111497
 
 - Ticket: issuedb #119
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

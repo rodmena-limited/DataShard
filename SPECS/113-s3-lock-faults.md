@@ -1,7 +1,7 @@
 # #113: [0.12.0] One lost or failed S3 answer blocks the lock or poisons the process
 
 - Ticket: issuedb #113
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
