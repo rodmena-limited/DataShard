@@ -1,7 +1,7 @@
 # #107: [0.12.0] A commit with a lost answer or an interrupt deletes its own files
 
 - Ticket: issuedb #107
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

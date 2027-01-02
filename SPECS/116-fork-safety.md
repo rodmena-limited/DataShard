@@ -1,7 +1,7 @@
 # #116: [0.12.0] A child process can hang after fork
 
 - Ticket: issuedb #116
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

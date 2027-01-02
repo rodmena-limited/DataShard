@@ -1,7 +1,7 @@
 # #108: [0.12.0] An interrupt or a timeout can leave the table lock held
 
 - Ticket: issuedb #108
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

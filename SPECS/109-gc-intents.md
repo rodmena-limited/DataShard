@@ -1,7 +1,7 @@
 # #109: [0.12.0] GC deletes a file that a transaction is about to commit
 
 - Ticket: issuedb #109
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

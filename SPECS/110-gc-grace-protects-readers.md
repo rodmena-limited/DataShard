@@ -1,7 +1,7 @@
 # #110: [0.12.0] GC deletes files that running readers still use
 
 - Ticket: issuedb #110
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 

@@ -1,7 +1,7 @@
 # #117: [0.12.0] Two first appends with different field ids give wrong query results
 
 - Ticket: issuedb #117
-- Status: in-progress
+- Status: closed 2027-01-02
 
 ## EARS SPEC
 
