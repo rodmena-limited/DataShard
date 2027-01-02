@@ -57,6 +57,7 @@ Tunables: `AUDIT_MOTO_PORT` (reuse a moto server on this port), `AUDIT_PROCS`, `
 | probe_v0120_gc_keeps_files_of_readers | GC keeps files for readers and open transactions, and frees them later | #110, #111 |
 | probe_v0120_local_commit_durability | a cut-off write leaves a readable table; directories are synced | #112 |
 | probe_v0120_s3_lock_faults | a lost answer costs no lease; a live lock is not taken | #113 |
+| probe_v0120_collection_and_lock_on_s3 | on S3, a collection deletes only unneeded files and a lock has one holder; on the configured service with AUDIT_ALLOW_EXTERNAL=1 | #109, #110, #113 |
 | probe_v0120_migrate_and_relocate_interrupted, probe_v0120_migration_killed_at_each_step | a killed migration or relocation is completed by the next run | #114 |
 | probe_v0120_snapshot_time | snapshot times come from the storage | #115 |
 | probe_v0120_fork_while_committing | forked children can use the table | #116 |
